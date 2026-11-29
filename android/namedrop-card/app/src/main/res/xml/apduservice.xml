@@ -1,13 +1,34 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  shouldDefaultToObserveMode=false: in observe mode the NFC controller listens without
-  replying, and a card that does not reply can never be selected.
+  Step 1 of the post-Session-B plan: be a selectable ISO-DEP card so an iPhone's
+  bump reader hands us the SELECT-AID it sent in evidence take session-b-20260802.
 
-  Category "other", not "payment": payment needs default-payment status and extra UX.
+  aid-prefix-filter, not an exact AID: the Observe Mode capture truncates every
+  frame at 15 bytes, so we only have 9 of the AID's 14 bytes
+  (a000000858044f0100 with Lc=0x0E). A prefix matches regardless of the missing
+  five, and processCommandApdu() then hands us the COMPLETE SELECT APDU - which
+  is how we recover them, with no root and no device wipe.
 
-  No polling-loop filters on purpose. A registered pattern makes the controller claim
-  matching frames and report them to nobody, it persists while the app is merely
-  installed, and the card path does not need it.
+  A000000858 is 5 bytes, the minimum a prefix filter allows before the '*'.
+
+  shouldDefaultToObserveMode=false: this device defaults to observe mode (it is
+  how the kormax demo works). In observe mode the NFCC listens without replying,
+  which is exactly the failure we are trying to escape.
+
+  autoTransact is FALSE as of 2026-08-05, reversing what these filters shipped
+  with. With it true, every frame class we registered VANISHED from a parallel
+  Observe Mode capture while the classes we did not register kept arriving at
+  unchanged volume and signal strength - i.e. a matching frame is handled by the
+  NFCC and never raises a polling-frame notification, to us or to anyone. That is
+  the likeliest cause of the pass-3 poll=0: the filters added to make the polling
+  layer visible are what made it dark. autoTransact costs us nothing here anyway,
+  because shouldDefaultToObserveMode is false and MainActivity disables observe
+  mode outright, so there is no observe mode for it to drop us out of.
+
+  6A0289... = ECP2 frame, config 0x89. Covers both frames a real bump emits:
+  the NameDrop frame (TCI 01 00 01) and the AirDrop frame (TCI 01 00 00).
+  The broader 6A02 pattern is a safety net in case the config byte differs
+  when the peer is a non-Apple device.
 -->
 <host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/service_desc"
@@ -15,26 +36,67 @@
     android:requireDeviceScreenOn="false"
     android:shouldDefaultToObserveMode="false">
 
-    <!-- com.apple.boop: A0 00 00 08 58 (Apple's RID) + 04 + "OSE.CH." + 01.
-         ⚠️ The prefix filter must NOT carry a trailing '*'. AOSP appends it, so
-         "A000000858*" becomes "A000000858**", fails isValidAid(), and is dropped
-         silently: the service still registers, with an empty AID group. -->
     <aid-group
         android:category="other"
-        android:description="@string/aid_boop">
+        android:description="@string/aid_desc">
+        <!-- The exact 9 bytes we actually captured, as a control: if this
+             registers and the prefix below does not, the device is refusing
+             prefix registration rather than rejecting our whole group. -->
         <aid-filter android:name="A000000858044F0100" />
+        <!-- No trailing '*' here: AOSP's parser appends the wildcard itself, and
+             "A000000858*" in the XML becomes "A000000858**", which fails
+             CardEmulation.isValidAid() and is dropped silently. Verified on the
+             Pixel 9 - with the star the group registered empty. -->
         <aid-prefix-filter android:name="A000000858" />
     </aid-group>
 
-    <!-- The NDEF Type 4 application, claimed only so it can be REFUSED with 6A82 (see
-         NameDropHceService). An iPhone on its home screen runs Background Tag Reading
-         against any card it meets; answer it and iOS finishes as a tag read and never
-         escalates to NameDrop. -->
+    <!-- A self-assigned AID, purely so the rig can be proven WITHOUT an iPhone:
+         point the PN532 (reader mode, the direction that works) at this and a
+         9000 proves the card half is live. F0.. is the proprietary/unregistered
+         range, so nothing else on the device will claim it.
+         F0 4E 41 4D 45 44 52 4F 50 = F0 + "NAMEDROP". -->
     <aid-group
         android:category="other"
-        android:description="@string/aid_ndef">
+        android:description="@string/aid_desc">
+        <aid-filter android:name="F04E414D4544524F50" />
+    </aid-group>
+
+    <!-- The NDEF Type 4 Tag application, added 2026-08-05 because this is what a
+         bumping iPhone ACTUALLY asks our card for.
+
+         Measured from dumpsys nfc's event log, which sees SELECTs that never
+         reach a HostApduService:
+
+           host_card_emulation_state_change { enable: true technology: 1 }
+           ce_unroutable_aid { aid: "D2760000850101" }   NDEF Type 4 v2.0
+           ce_unroutable_aid { aid: "D2760000850100" }   NDEF Type 4 v1.0
+           host_card_emulation_state_change { enable: false technology: 1 }
+
+         ~30 ms, five times over, and never once A000000858044F0100. So iOS does
+         select a non-Apple ISO-DEP card - it just runs generic Background Tag
+         Reading against it rather than the NameDrop applet. Unroutable AIDs are
+         rejected below the app layer, which is why our APDU log was empty while
+         this was happening.
+
+         Claiming them turns a 30 ms invisible exchange into a full APDU trace,
+         and lets us answer instead of being dropped. -->
+    <aid-group
+        android:category="other"
+        android:description="@string/aid_desc">
         <aid-filter android:name="D2760000850101" />
         <aid-filter android:name="D2760000850100" />
     </aid-group>
+
+    <!-- Polling-loop filters REMOVED 2026-08-05. A registered pattern is claimed
+         by the NFCC and reported to nobody: with these declared, a parallel
+         Observe Mode capture of a live iPhone lost every class we claimed (REQA
+         17 -> 0, ECP 19 -> 0) and got them all back the moment the app was
+         uninstalled. They apply while the app is merely INSTALLED, so they
+         poison observer takes we are not even running - and they put a variable
+         of ours in the middle of the bump we are trying to measure.
+         We do not need them: processCommandApdu is a separate path (73
+         activations, 219 APDUs), and "was the iPhone polling us" is answered by
+         an Observe Mode control at the same geometry either side of the take.
+         Restore by setting REGISTER_POLLING_FILTERS true and re-adding here. -->
 
 </host-apdu-service>

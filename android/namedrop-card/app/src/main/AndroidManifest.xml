@@ -2,18 +2,33 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.NFC" />
+    <!-- Sockets: the card app itself needs none, but the root engine runs from this APK. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- The COEXIST emit arm (setReaderMode flags 0x1000: emit and stay a card). NfcService
+         admits a tech-mask-0 reader mode for any caller holding this. It is a DEVELOPMENT
+         permission, granted over adb, no root:
+           adb shell pm grant com.namedrop.card android.permission.WRITE_SECURE_SETTINGS
+         Must be re-granted after an uninstall. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
+        xmlns:tools="http://schemas.android.com/tools"
+        tools:ignore="ProtectedPermissions" />
     <uses-feature
         android:name="android.hardware.nfc.hce"
         android:required="true" />
 
     <application
         android:allowBackup="false"
-        android:label="@string/app_name">
+        android:label="NameDrop Card">
 
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop">
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
+            android:windowSoftInputMode="adjustResize"
+            android:label="NameDrop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -31,6 +46,17 @@
                 android:name="android.nfc.cardemulation.host_apdu_service"
                 android:resource="@xml/apduservice" />
         </service>
+
+        <!-- Lets a take be scripted from adb without rebuilding; see ModeReceiver
+             for the exact adb command (an XML comment cannot contain a double
+             hyphen, so the flags do not belong here). -->
+        <receiver
+            android:name=".ModeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.namedrop.card.SET_MODE" />
+            </intent-filter>
+        </receiver>
 
     </application>
 </manifest>

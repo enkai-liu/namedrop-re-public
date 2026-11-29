@@ -2,7 +2,7 @@
 
 An implementation of Apple's NameDrop protocol. Tap an iPhone against a Proxmark3 or an
 Android phone, receive the iPhone's contact card over QUIC, and send one back. On a rooted
-Pixel 9 the whole exchange runs on the phone alone.
+Pixel 9 the whole exchange runs on the phone alone, in both directions, from one button.
 
 https://github.com/user-attachments/assets/d89eb796-a2ed-4275-a1fc-01187c6cd0de
 
@@ -10,7 +10,7 @@ There are two ways to run it:
 
 | Setup | NFC card | AWDL + QUIC | Guide |
 |---|---|---|---|
-| **Rooted Pixel only** | Pixel 9 (`namedrop-card` app) | the same Pixel, as root, on Google's built-in AWDL stack | [android/awdl-root/README.md](android/awdl-root/README.md) |
+| **Rooted Pixel only** | Pixel 9 (`namedrop-card` app) | the same app, as root, on Google's built-in AWDL stack | [android/namedrop-card/README.md](android/namedrop-card/README.md#rooted-pixel) |
 | **Linux + card** | Proxmark3 (Iceman fork) or an unrooted Android phone (tested on a Pixel 9) | Linux (I use Ubuntu 24.04) with an AR9271 USB Wi-Fi adapter | this README, plus [firmware/README.md](firmware/README.md) or [android/namedrop-card/README.md](android/namedrop-card/README.md) |
 
 In the Linux setup the NFC card only handles the bump, and the contact exchange runs over AWDL
@@ -161,7 +161,7 @@ Pixels already speak AWDL: Google's Quick Share uses it for AirDrop interop, thr
 called `mosey` that exposes the link as `mosey0`. Apps can't use it, but root can. We raise the
 link by calling Google's `IMoseyService` directly, announce our `_asquic` instance on it, add the
 routing rule the link is missing, and run the QUIC/HTTP-3 receiver in Java on the phone.
-Details in [android/awdl-root/README.md](android/awdl-root/README.md#why-this-works).
+Details in [android/namedrop-card/README.md](android/namedrop-card/README.md#how-it-works).
 
 ### Why not a PN532
 
@@ -174,9 +174,10 @@ switching to reader mode. More in [docs/hardware.md](docs/hardware.md).
 
 ```
 firmware/    Proxmark3 standalone mode (GPL-3.0)
-android/     namedrop-card: the NFC card app (+ the on-phone receiver)
-             awdl-root: root tools that run AWDL and the receiver on a Pixel
-scripts/     setup, AWDL, identity and cert generation, receivers, preflight
+android/     namedrop-card: the Pixel app (NFC card and reader; as root also AWDL + QUIC)
+             namedrop-ui: the NameDrop animation library the app's "iOS" look uses
+scripts/     setup, AWDL, identity and cert generation, receivers, preflight, tests;
+             frida/: the NFC-service hook the rooted app injects
 docs/        hardware notes, ECP frame reference
 patches/     OWL patch (applied by setup-linux.sh), Proxmark3 Makefile patch, Flupke patch
 samples/     the contact card sent back
@@ -197,7 +198,9 @@ aren't published; the comment states the result.
 ## License
 
 MIT, see [LICENSE](LICENSE). `firmware/hf_namedrop.c` is GPL-3.0-or-later, per its header.
-`patches/flupke-0.9.4-no-authority.patch` modifies Flupke and is LGPL-3.0, like Flupke.
+`patches/flupke-0.9.4-no-authority.patch` and `android/namedrop-card/flupke-patch/src/` modify
+Flupke and are LGPL-3.0, like Flupke; `android/namedrop-card/kwik-patch/build.sh` patches Kwik
+(LGPL-3.0) at build time.
 
 This is experimental research software for exchanging contacts between devices you own.
 Apple, AirDrop and NameDrop are trademarks of Apple Inc. This project is not affiliated with

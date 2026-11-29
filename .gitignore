@@ -57,3 +57,11 @@ android/namedrop-card/flupke-patch/flupke-0.9.4-namedrop.jar
 
 # The _asquic TLS keypair from mint-snapkey-cert.sh. Its private key IS the SNAP identity's.
 scratchpad/asquic-keys/
+
+# Built by android/namedrop-card/kwik-patch/build.sh.
+android/namedrop-card/kwik-patch/kwik-0.12.1-namedrop.jar
+# The NFC hook bundle (scripts/frida/build-hook.sh) and its npm deps.
+scripts/frida/node_modules/
+scripts/frida/nfc-coexist-hook.bundle.js
+# Native build state of any Android project.
+android/**/.cxx/

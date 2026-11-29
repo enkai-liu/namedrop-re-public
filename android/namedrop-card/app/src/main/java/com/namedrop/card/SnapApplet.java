@@ -1,17 +1,23 @@
 package com.namedrop.card;
 
 /**
- * The com.apple.boop.SNAP applet, ported from firmware/hf_namedrop.c.
+ * The com.apple.boop.SNAP applet — gap #2, ported from firmware/hf_namedrop.c.
  *
- * Once ECP emission gets iOS to classify the phone as a peer, it selects the boop AID and
- * pushes its SNAP ServerInfo. Answering that push with a bare {@code 9000} makes iOS give up
- * and fall back to reading us as an NDEF tag; this class gives the answer a real card does.
+ * <h2>Why this exists</h2>
+ *
+ * On 2026-08-15 an iPhone selected the full 14-byte boop AID off this Pixel and pushed
+ * its 248-byte SNAP ServerInfo. We answered a bare {@code 9000}, so iOS gave up and fell
+ * back to reading us as an NDEF tag. Gap #1 was cleared by that take; this class is the
+ * answer we should have given. Evidence:
+ * evidence take pixel-gap1-CLEARED-20260815-030137.
  *
  * <h2>Deliberately free of Android imports</h2>
  *
- * Nothing here touches android.*, so the whole dispatch runs on a desktop JVM. That is how
- * it was verified: real iPhone bump traces replayed through this code, byte-for-byte
- * against the Proxmark3 applet. Keep it that way.
+ * Nothing here touches android.*, so the whole dispatch runs on a desktop JVM. That is
+ * what lets scripts/test-snap-applet.py replay both real iPhone bump traces through THIS
+ * code and compare byte-for-byte against the Python mirror of the firmware — the same
+ * 13/13 gate the Proxmark3 applet passes, rather than a fresh untested implementation.
+ * Keep it that way: an android.util.Log call in here costs the desktop test.
  *
  * <h2>The timing budget is real</h2>
  *
@@ -54,6 +60,8 @@ public final class SnapApplet {
 
     /** Longest service label we will echo. The firmware's peer_label[] is 64 B. */
     private static final int MAX_LABEL = 64;
+    /** Where key 2 (the listener UUID) sits inside SnapBlobs.SI_TAIL. */
+    private static final int TAIL_UUID_OFF = SnapIdentity.offsetIn(SnapBlobs.SI_TAIL);
 
     /** A GET DATA this large is the ServerInfo push; smaller is the capabilities push. */
     private static final int SERVERINFO_MIN_LC = 150;
@@ -251,6 +259,9 @@ public final class SnapApplet {
         System.arraycopy(SnapBlobs.SI_HEAD, 0, out, 0, hl);
         System.arraycopy(label, 0, out, hl, label.length);
         System.arraycopy(SnapBlobs.SI_TAIL, 0, out, hl + label.length, SnapBlobs.SI_TAIL.length);
+
+        // Key 2, our listener UUID: fresh per handshake when SnapIdentity.rotate is on (2026-11-29).
+        System.arraycopy(SnapIdentity.forHandshake(), 0, out, hl + label.length + TAIL_UUID_OFF, 16);
 
         // A real card echoes the reader's CFAbsoluteTime; ours is a placeholder otherwise.
         if (peerTs != null) {

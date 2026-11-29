@@ -24,6 +24,7 @@ import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.Base64;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -42,43 +43,59 @@ import tech.kwik.flupke.server.HttpServerRequest;
 import tech.kwik.flupke.server.HttpServerResponse;
 
 /**
- * The on-phone NameDrop receiver: QUIC + HTTP/3 on the `_asquic` port. A port of
- * scripts/asquic-receiver.py with the same response shapes and the same close after /Exchange.
+ * The native NameDrop receiver: QUIC + HTTP/3 on the `_asquic` port, in-app, no Termux.
+ * A port of scratchpad/asquic-h3-server.py, the receiver that completed the 2026-09-10 and
+ * 2026-11-15 exchanges — same response shapes, same close-after-/Exchange.
  *
  *   CLASSPATH=$(pm path com.namedrop.card | cut -d: -f2) app_process / \
- *       com.namedrop.card.h3.NameDropReceiver <port> <cert.pem> <key.pem> <listenerUUID> <outdir> <our.vcf>
+ *       com.namedrop.card.h3.NameDropReceiver <port> <cert.pem> <key.pem> <identity.json> <outdir>
  *
- * Started as root by android/awdl-root/namedrop-pixel.sh: a root-raised mosey0 needs the routing
- * rule that script adds, and the rest of the stack (MoseyStart, MdnsAnnounce) is root too.
+ * Runs as root for now: a root-raised mosey0 needs the routing rule hold-bump-device.sh adds,
+ * and the rest of the stack (MoseyStart, MdnsAnnounce) is root too.
  */
 public final class NameDropReceiver {
-    static final String COMPUTER_NAME = "namedrop-re";
+    static volatile String computerName = "Pixel";
     static final String COMPUTER_MODEL = "OpenDrop";
     static final int DEVICE_SUPPORT_FLAGS = 0x1B3FB;
+    /** Fallback only: the fixed close delay, used when AckWatch cannot read Kwik's state. */
     static final long EXCHANGE_CLOSE_DELAY_MS = 1000;
+    /** Close once the /Exchange reply is acked, but never later than this after it is written. */
+    static volatile long exchangeCloseCapMs = 5000;
+    static final long ACK_POLL_MS = 20;
+    /** For the loopback harness: false restores the old fixed-delay close. */
+    static volatile boolean closeOnAck = true;
+    static final byte[] DEFAULT_VCARD = ("BEGIN:VCARD\r\nVERSION:3.0\r\n"
+            + "N:Apple;Genuine;;;\r\nFN:Genuine Apple\r\nORG:Definitely Apple Inc.\r\n"
+            + "TITLE:100% Real Not a Proxmark\r\n"
+            + "EMAIL;type=INTERNET;type=pref:genuine@apple.example\r\n"
+            + "END:VCARD\r\n").getBytes(StandardCharsets.UTF_8);
 
-    private final String listenerUuid;
+    // What /Exchange answers with. The engine replaces these with the user's card (ContactCard).
+    static volatile byte[] ourVcard = DEFAULT_VCARD;
+    static volatile String ourName = "Genuine Apple";
+    static volatile String ourEmail = "genuine@apple.example";
+
+    public static void setCard(byte[] vcard, String fullName, String email, String deviceName) {
+        ourVcard = vcard;
+        ourName = fullName;
+        ourEmail = email == null ? "" : email;
+        if (deviceName != null && !deviceName.isEmpty()) computerName = deviceName;
+    }
+
+    private volatile String listenerUuid;
+
+    /** The listener UUID now changes per NFC handshake (SnapIdentity); /Hello reports the current one. */
+    public void setListener(String uuid) {
+        listenerUuid = uuid.toUpperCase(Locale.ROOT);
+    }
     private final File outDir;
-    /** The card we hand back in /Exchange, and the FN / EMAIL pulled out of it. */
-    private final byte[] ourVcard;
-    private String ourFullName = "namedrop-re";
-    private String ourEmail = "namedrop-re@example.invalid";
     /** Flupke hands the request handler no connection, so remember each one by peer address. */
     private final Map<InetSocketAddress, QuicConnection> conns = new ConcurrentHashMap<>();
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
 
-    NameDropReceiver(String listenerUuid, File outDir, byte[] vcard) {
+    NameDropReceiver(String listenerUuid, File outDir) {
         this.listenerUuid = listenerUuid.toUpperCase(Locale.ROOT);
         this.outDir = outDir;
-        String text = new String(vcard, StandardCharsets.UTF_8).replace("\r\n", "\n");
-        for (String line : text.split("\n")) {
-            int colon = line.indexOf(':');
-            if (colon < 0 || colon == line.length() - 1) continue;
-            String prop = line.substring(0, colon).split(";", 2)[0].toUpperCase(Locale.ROOT);
-            if (prop.equals("FN")) ourFullName = line.substring(colon + 1);
-            else if (prop.equals("EMAIL")) ourEmail = line.substring(colon + 1);
-        }
-        this.ourVcard = text.replace("\n", "\r\n").getBytes(StandardCharsets.UTF_8);
     }
 
     static void log(String s) {
@@ -90,9 +107,39 @@ public final class NameDropReceiver {
         byte[] body = req.body().readAllBytes();
         log("*** H3 REQUEST *** " + req.method() + " " + path + " from " + req.remoteAddress()
                 + "  ua=" + req.headers().firstValue("user-agent").orElse("?") + "  body " + body.length + " B");
+        Map<String, String> h = new java.util.HashMap<>();
+        req.headers().map().forEach((k, v) -> { if (!v.isEmpty()) h.put(k.toLowerCase(Locale.ROOT), v.get(0)); });
+        Reply r = dispatch("h3", path, h, body);
+        resp.setStatus(r.status);
+        resp.addHeader("content-type", "application/octet-stream");
+        try (OutputStream o = resp.getOutputStream()) {
+            o.write(r.body);
+        }
+        log("  -> " + r.status + " (" + r.body.length + " bytes)");
+        // After the write, so the reply is already queued when the ack watch starts.
+        if (r.exchange) scheduleClose(req.remoteAddress());
+    }
+
+    /** A response, transport-neutral. exchange = this answered /Exchange (h3 closes after it). */
+    static final class Reply {
+        final int status;
+        final byte[] body;
+        final boolean exchange;
+        Reply(int status, byte[] body, boolean exchange) { this.status = status; this.body = body; this.exchange = exchange; }
+    }
+
+    /**
+     * Every AirDrop/NameDrop request, whichever transport carried it: HTTP/3 on the `_asquic`
+     * listener (NameDrop: /Hello /Ask /Exchange) or HTTPS/1.1 on `_airdrop._tcp`
+     * (AirDropHttpsServer: /Discover /Ask /Upload, the file-send flow). headers: lower-case names.
+     * Which transport the NFC-initiated file send (SNAP label com.apple.airdrop.sharesheet) uses is
+     * not yet measured, so both serve the same paths.
+     */
+    Reply dispatch(String transport, String path, Map<String, String> headers, byte[] body) throws java.io.IOException {
         String p = path.replaceAll("/+$", "").toLowerCase(Locale.ROOT);
         String stem = p.substring(p.lastIndexOf('/') + 1);
-        save(System.currentTimeMillis() / 1000 + "-h3-" + (stem.isEmpty() ? "root" : stem) + ".body.raw", body);
+        long stamp = System.currentTimeMillis() / 1000;
+        save(stamp + "-" + transport + "-" + (stem.isEmpty() ? "root" : stem) + ".body.raw", body);
         NSDictionary rq = parse(body);
 
         int status = 200;
@@ -113,58 +160,148 @@ public final class NameDropReceiver {
                 name = name.replace('\n', ' ').replace('/', '_');
                 save("RECEIVED-" + name + ".vcf", ((NSData) vc).bytes());
                 log("  *** RECEIVED CONTACT CARD over NameDrop: " + name + " (" + ((NSData) vc).length() + " B) ***");
+                java.util.function.BiConsumer<String, byte[]> cb = onCardReceived;
+                if (cb != null) cb.accept(name, ((NSData) vc).bytes());
             }
             out = new NSDictionary();
             NSObject tid = rq != null ? rq.get("TransferID") : null;
             if (tid == null) { NSDictionary t = new NSDictionary(); t.put("id", ""); tid = t; }
             out.put("TransferID", tid);
-            out.put("FullName", ourFullName);
-            NSDictionary email = new NSDictionary();
-            email.put("_0", ourEmail);
-            NSDictionary handle = new NSDictionary();
-            handle.put("email", email);
-            out.put("Handle", handle);
+            out.put("FullName", ourName);
+            if (!ourEmail.isEmpty()) {
+                NSDictionary email = new NSDictionary();
+                email.put("_0", ourEmail);
+                NSDictionary handle = new NSDictionary();
+                handle.put("email", email);
+                out.put("Handle", handle);
+            }
             out.put("VCardData", new NSData(ourVcard));
             log("  *** /Exchange -- answering 200 with our own card ***");
-            scheduleClose(req.remoteAddress());
         } else if (p.endsWith("discover")) {
             out = new NSDictionary();
             out.put("ReceiverMediaCapabilities", new NSData("{\"Version\": 1}".getBytes(StandardCharsets.UTF_8)));
-            out.put("ReceiverComputerName", COMPUTER_NAME);
+            out.put("ReceiverComputerName", computerName);
             out.put("ReceiverModelName", COMPUTER_MODEL);
             out.put("IsAirDropable", true);
             out.put("DeviceSupportFlags", DEVICE_SUPPORT_FLAGS);
         } else if (p.endsWith("ask")) {
-            log("  *** /Ask OVER QUIC -- ACCEPTING ***");
+            String summary = askSummary(rq);
+            // Auto-accept. In the file-send flow the iPhone shows no prompt and the RECEIVER decides
+            // (project notes); a consent prompt in the app is a later step.
+            log("  *** /Ask over " + transport + " -- ACCEPTING: " + summary + " ***");
+            java.util.function.Consumer<String> cb = onAsk;
+            if (cb != null) cb.accept(transport + " " + summary);
             out = new NSDictionary();
             out.put("ReceiverModelName", COMPUTER_MODEL);
-            out.put("ReceiverComputerName", COMPUTER_NAME);
+            out.put("ReceiverComputerName", computerName);
         } else if (p.endsWith("upload")) {
-            log("  *** /Upload OVER QUIC -- " + body.length + " bytes ***");
+            String ct = headers.getOrDefault("content-type", "?");
+            log("  *** /Upload over " + transport + " -- " + body.length + " B, content-type " + ct
+                    + ", TransferID " + headers.getOrDefault("transferid", "?")
+                    + ", TotalBytes " + headers.getOrDefault("totalbytes", "?") + " ***");
+            try {
+                // One directory per upload: two sends in the same second must not merge.
+                File dir = new File(outDir, stamp + "-" + transport + "-" + UPLOAD_SEQ.incrementAndGet() + "-files");
+                List<AirDropFiles.Entry> got = AirDropFiles.extract(AirDropFiles.toCpio(body), dir);
+                log("  *** RECEIVED " + got.size() + " FILE(S) over AirDrop (" + transport + "): " + got + " -> " + dir + " ***");
+                java.util.function.BiConsumer<File, List<AirDropFiles.Entry>> cb = onFilesReceived;
+                if (cb != null) cb.accept(dir, got);
+            } catch (java.io.IOException e) {
+                // The raw body is saved above; keep it and report, so a new framing can be decoded later.
+                log("  !! /Upload not decoded: " + e.getMessage() + " (raw body kept)");
+                status = 400;
+            }
         } else {
             log("  !! UNKNOWN PATH " + path + " -- 404. This is new protocol; record it.");
             status = 404;
         }
-
         byte[] payload = out == null ? new byte[0] : BinaryPropertyListWriter.writeToArray(out);
-        resp.setStatus(status);
-        resp.addHeader("content-type", "application/octet-stream");
-        try (OutputStream o = resp.getOutputStream()) {
-            o.write(payload);
-        }
-        log("  -> " + status + " (" + payload.length + " bytes)");
+        return new Reply(status, payload, p.endsWith("exchange"));
     }
 
-    /** A completed /Exchange ends the session: close cleanly, after a beat so the 200 is acked. */
-    private void scheduleClose(InetSocketAddress peer) {
-        timer.schedule(() -> {
-            QuicConnection c = conns.remove(peer);
-            if (c != null) {
-                log("  *** closing the QUIC connection after /Exchange (clean session teardown) ***");
-                c.close();
+    /** "<sender> -> N item(s): name1, name2" from an /Ask plist (keys as opendrop's client sends). */
+    static String askSummary(NSDictionary rq) {
+        if (rq == null) return "(no plist body)";
+        Object sender = rq.containsKey("SenderComputerName") ? rq.get("SenderComputerName").toJavaObject() : "?";
+        StringBuilder sb = new StringBuilder(String.valueOf(sender));
+        NSObject files = rq.get("Files");
+        if (files instanceof com.dd.plist.NSArray) {
+            com.dd.plist.NSArray a = (com.dd.plist.NSArray) files;
+            sb.append(" -> ").append(a.count()).append(" item(s):");
+            for (NSObject f : a.getArray()) {
+                if (f instanceof NSDictionary && ((NSDictionary) f).containsKey("FileName")) {
+                    sb.append(' ').append(((NSDictionary) f).get("FileName").toJavaObject());
+                }
             }
-        }, EXCHANGE_CLOSE_DELAY_MS, TimeUnit.MILLISECONDS);
+        } else if (rq.containsKey("Items")) {
+            sb.append(" -> items ").append(rq.get("Items").toJavaObject());
+        }
+        return sb.toString();
     }
+
+    private static final java.util.concurrent.atomic.AtomicInteger UPLOAD_SEQ = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Called with the sender + item summary for every /Ask (auto-accepted). The engine sets it. */
+    public static volatile java.util.function.Consumer<String> onAsk;
+    /** Called with (directory, files) for every decoded /Upload. The engine sets it. */
+    public static volatile java.util.function.BiConsumer<File, List<AirDropFiles.Entry>> onFilesReceived;
+
+    /**
+     * A completed /Exchange ends the session. close() is an immediate close that drops unacked
+     * stream data, so wait until the peer has acked our reply (AckWatch), capped at
+     * exchangeCloseCapMs. The old fixed 1 s fired before a lost reply's first resend on mosey0
+     * (PTO ~1.2 s): the iPhone showed "Error sharing" and Kwik logged data sent 1212 instead of 773.
+     */
+    private void scheduleClose(InetSocketAddress peer) {
+        QuicConnection c0 = conns.get(peer);
+        AckWatch w = null;
+        if (closeOnAck && c0 != null) {
+            try {
+                w = AckWatch.bind(c0);
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                log("  ack watch unavailable (" + e + "); closing after a fixed " + EXCHANGE_CLOSE_DELAY_MS + " ms");
+            }
+        }
+        if (w == null) {
+            timer.schedule(() -> closeNow(peer, "fixed " + EXCHANGE_CLOSE_DELAY_MS + " ms delay"),
+                    EXCHANGE_CLOSE_DELAY_MS, TimeUnit.MILLISECONDS);
+            return;
+        }
+        final AckWatch watch = w;
+        final long t0 = System.nanoTime();
+        final int[] quiet = {0};
+        final java.util.concurrent.ScheduledFuture<?>[] task = {null};
+        task[0] = timer.scheduleWithFixedDelay(() -> {
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            boolean pending;
+            try {
+                pending = watch.pending();
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                pending = ms < EXCHANGE_CLOSE_DELAY_MS;   // unreadable now: degrade to the old delay
+            }
+            // Two quiet polls in a row: a packet declared lost is re-queued in the same call, but
+            // be safe against reading between the in-flight decrement and the re-queue.
+            quiet[0] = pending ? 0 : quiet[0] + 1;
+            if (quiet[0] >= 2 || ms >= exchangeCloseCapMs) {
+                task[0].cancel(false);
+                closeNow(peer, quiet[0] >= 2 ? "reply acked after " + ms + " ms"
+                        : "cap " + exchangeCloseCapMs + " ms reached, reply still unacked");
+            }
+        }, ACK_POLL_MS, ACK_POLL_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private void closeNow(InetSocketAddress peer, String why) {
+        QuicConnection c = conns.remove(peer);
+        if (c != null) {
+            log("  *** closing the QUIC connection after /Exchange (" + why + ") ***");
+            c.close();
+            java.util.function.BiConsumer<String, String> cb = onExchangeClosed;
+            if (cb != null) cb.accept(String.valueOf(peer), why);
+        }
+    }
+
+    /** Called with (peer address, why) when we close a connection after /Exchange. */
+    public static volatile java.util.function.BiConsumer<String, String> onExchangeClosed;
 
     private static NSDictionary parse(byte[] b) {
         if (b.length == 0) return null;
@@ -176,6 +313,11 @@ public final class NameDropReceiver {
         }
     }
 
+    /** Called with (sender's full name, vCard bytes) for every card received. The engine sets it. */
+    public static volatile java.util.function.BiConsumer<String, byte[]> onCardReceived;
+    /** Called with the peer address on every completed QUIC handshake. The engine sets it. */
+    public static volatile java.util.function.Consumer<String> onPeerConnected;
+
     private void save(String name, byte[] b) {
         try (FileOutputStream f = new FileOutputStream(new File(outDir, name))) {
             f.write(b);
@@ -185,13 +327,16 @@ public final class NameDropReceiver {
     }
 
     static KeyStore keyStore(String certPem, String keyPem, char[] pw) throws Exception {
-        String k = new String(Files.readAllBytes(Paths.get(keyPem)))
+        try (InputStream c = new FileInputStream(certPem); InputStream k = new FileInputStream(keyPem)) {
+            return keyStore(c, k, pw);
+        }
+    }
+
+    public static KeyStore keyStore(InputStream certPem, InputStream keyPem, char[] pw) throws Exception {
+        String k = new String(keyPem.readAllBytes())
                 .replaceAll("-----[A-Z ]+-----", "").replaceAll("\\s", "");
         PrivateKey priv = KeyFactory.getInstance("EC").generatePrivate(new PKCS8EncodedKeySpec(Base64.getDecoder().decode(k)));
-        Certificate cert;
-        try (InputStream in = new FileInputStream(certPem)) {
-            cert = CertificateFactory.getInstance("X.509").generateCertificate(in);
-        }
+        Certificate cert = CertificateFactory.getInstance("X.509").generateCertificate(certPem);
         KeyStore ks = KeyStore.getInstance("PKCS12");
         ks.load(null, null);
         ks.setKeyEntry("snap", priv, pw, new Certificate[] {cert});
@@ -200,23 +345,32 @@ public final class NameDropReceiver {
 
     public static void main(String[] a) throws Exception {
         int port = Integer.parseInt(a[0]);
-        String uuid = a[3];
+        String uuid = new org.json.JSONObject(new String(Files.readAllBytes(Paths.get(a[3])))).getString("bonjour_listener_uuid");
         File out = new File(a[4]);
-        byte[] vcard = Files.readAllBytes(Paths.get(a[5]));
+        char[] pw = "snap".toCharArray();
+        serve(port, keyStore(a[1], a[2], pw), pw, uuid, out);
+        Thread.sleep(Long.MAX_VALUE);
+    }
+
+    /** The receiver the last serve() started; AirDropHttpsServer dispatches into the same one. */
+    public static volatile NameDropReceiver instance;
+
+    /** Start the receiver and return its connector (call close() on it to shut down). */
+    public static ServerConnector serve(int port, KeyStore ks, char[] pw, String uuid, File out) throws Exception {
         out.mkdirs();
         // A post-quantum key share (X25519MLKEM768) makes the ClientHello span two Initials; Kwik
-        // drops a non-final Initial with < 700 B of CRYPTO data unless this is off.
+        // drops a non-final Initial with < 700 B of CRYPTO data unless this is off. One-phone peer.
         System.setProperty("tech.kwik.core.min-crypto-data-check", "disabled");
         SysOutLogger klog = new SysOutLogger();
         klog.logInfo(true);
         klog.logWarning(true);
         if (System.getenv("H3_DEBUG") != null) { klog.logDebug(true); klog.logPackets(true); }
+        if (System.getenv("H3_RECOVERY") != null) { klog.logRecovery(true); klog.logStats(true); }
 
-        char[] pw = "snap".toCharArray();
         // ⚠️ Agent15's PEM path is RSA-only; the SNAP key is P-256, so go through a KeyStore.
         ServerConnector srv = ServerConnector.builder()
                 .withPort(port)
-                .withKeyStore(keyStore(a[1], a[2], pw), "snap", pw, "secp256r1")
+                .withKeyStore(ks, "snap", pw, "secp256r1")
                 .withConfiguration(ServerConnectionConfig.builder()
                         .maxIdleTimeoutInSeconds(30)
                         .maxOpenPeerInitiatedBidirectionalStreams(50)
@@ -225,7 +379,8 @@ public final class NameDropReceiver {
                 .withLogger(klog)
                 .build();
 
-        NameDropReceiver rx = new NameDropReceiver(uuid, out, vcard);
+        NameDropReceiver rx = new NameDropReceiver(uuid, out);
+        instance = rx;
         Http3ApplicationProtocolFactory h3 = new Http3ApplicationProtocolFactory(rx::handle);
         srv.registerApplicationProtocol("h3", new ApplicationProtocolConnectionFactory() {
             @Override
@@ -234,6 +389,8 @@ public final class NameDropReceiver {
                         ? ((tech.kwik.core.server.impl.ServerConnectionImpl) c).getInitialRemoteAddress() : null;
                 log("*** QUIC HANDSHAKE COMPLETED *** alpn=" + protocol + " peer=" + peer);
                 if (peer != null) rx.conns.put(peer, c);
+                java.util.function.Consumer<String> cb = onPeerConnected;
+                if (cb != null) cb.accept(String.valueOf(peer));
                 return h3.createConnection(protocol, c);
             }
             @Override public int maxConcurrentPeerInitiatedUnidirectionalStreams() { return h3.maxConcurrentPeerInitiatedUnidirectionalStreams(); }
@@ -243,8 +400,8 @@ public final class NameDropReceiver {
             @Override public long maxUnidirectionalStreamReceiverBufferSize() { return h3.maxUnidirectionalStreamReceiverBufferSize(); }
         });
         srv.start();
-        log("serving HTTP/3 on [::]:" + port + " (ALPN h3), listener " + rx.listenerUuid + ", our card " + rx.ourFullName + ", received -> " + out);
+        log("serving HTTP/3 on [::]:" + port + " (ALPN h3), listener " + rx.listenerUuid + ", captures -> " + out);
         log("waiting for the bump to route a QUIC connection here...");
-        Thread.sleep(Long.MAX_VALUE);
+        return srv;
     }
 }

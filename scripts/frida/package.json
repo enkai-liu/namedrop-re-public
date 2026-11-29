@@ -1,0 +1,9 @@
+{
+  "name": "namedrop-frida-hooks",
+  "private": true,
+  "description": "Bundles nfc-coexist-hook.js with frida-java-bridge for frida-inject (Frida 17 has no built-in Java). Build: ./build-hook.sh",
+  "devDependencies": {
+    "frida-compile": "19.1.0",
+    "frida-java-bridge": "7.1.0"
+  }
+}

@@ -1,137 +1,183 @@
-# `namedrop-card` — an Android phone as the NFC card
+# `namedrop-card` — NameDrop on an Android phone
 
-This app does the Proxmark3's job on an **unrooted Android phone**: it emits the Apple ECP
-frames, answers the bump as an ISO-DEP card, and runs the `com.apple.boop.SNAP` handshake.
-The AWDL/QUIC half runs on Linux with the AR9271, just as it does in the Proxmark3 setup.
+This app makes a Pixel do NameDrop with an iPhone. It works in two setups:
 
-**On a rooted Pixel, the phone can do the AWDL/QUIC half too**, with no Linux machine: the APK
-also carries a QUIC/HTTP-3 receiver that runs as root on the Pixel's own AWDL link. That setup
-is in [../awdl-root/README.md](../awdl-root/README.md). The steps below are for the Linux setup;
-the card side (steps 1, 2 and 4) is the same in both.
+| Setup | What the app does | Needs |
+|---|---|---|
+| **Rooted Pixel** (recommended) | everything: the NFC bump, the AWDL link, the QUIC/HTTP-3 exchange, in both directions, behind one button | Pixel 9 rooted with Magisk, [Frida](https://frida.re)'s `frida-inject` |
+| **Unrooted phone + Linux** | the NFC bump only; the exchange runs on Linux with an AR9271 | Android 15+, the [main README](../../README.md)'s Linux setup |
 
 ```
-iPhone ──NFC bump──▶ Android phone (this app)       SNAP: hands over key 1 + listenerUUID
-iPhone ──AWDL/QUIC─▶ Linux + AR9271 (receivers)     serves that listenerUUID with that key
+iPhone ──NFC bump──▶ Pixel: this app's HCE card / reader     SNAP: key 1 + listener UUID
+iPhone ◀─AWDL/QUIC─▶ Pixel: mosey0 + our receiver / client   (rooted)   or   Linux + AR9271
 ```
 
-Both halves work because both are built from **one SNAP identity**. The bind is
-cryptographic, not physical, so the device answering the NFC does not have to be the one
-answering the QUIC.
+**Tested on:** Pixel 9 (Android 17), rooted with Magisk v31.1, against iPhones on iOS 26.6.x. In
+the last test run, six bumps in a row each completed a full bidirectional exchange, about one
+every five seconds.
 
-**Tested on:** Pixel 9 (Android 16 and 17), unrooted, as an ordinary app. iPhones on iOS 26.6
-and 26.6.1, two different handsets and Apple IDs, bidirectional contact exchange confirmed.
+## Rooted Pixel
 
-## Requirements
+### Requirements
 
-- **Android 15+ (API 35)** with NFC host card emulation.
-- An NFC controller that implements AOSP's polling-loop annotation
-  (`READER_TECH_A_POLLING_LOOP_ANNOTATION`). The Pixel 9's does. Other phones are untested:
-  if the annotation is ignored, the phone is still a selectable card but iOS reads it as a
-  plain NFC tag, and NameDrop never starts.
-- The Android SDK + a JDK 17 to build (Android Studio's bundled JBR works), and `adb`.
+- A Pixel 9 (other Pixels with Google's `mosey` AWDL stack probably work, untested), bootloader
+  unlocked and rooted with Magisk. **Unlocking the bootloader wipes the phone.** Leave automatic
+  system updates off while patched, and never relock the bootloader with a patched image.
+- A computer with `adb`, the Android SDK, a JDK 17 (Android Studio's bundled JBR works),
+  Python 3 with `cryptography`, and Node.js (for the Frida hook bundle).
 
-## 1. Mint the identity and generate the app's blobs
+### Build and install
 
-Run this **on the Linux receiver**, from the repo root. It keeps the private half there:
+From the repo root:
 
 ```bash
-.venv/bin/python scripts/build-snap-serverinfo.py --header ""
+python3 -m pip install cryptography
+python3 scripts/build-snap-serverinfo.py --header ""   # your SNAP identity -> SnapBlobs.java
+./scripts/mint-snapkey-cert.sh                         # your _asquic TLS cert, from that identity
+./android/namedrop-card/flupke-patch/build.sh          # patched HTTP/3 library
+./android/namedrop-card/kwik-patch/build.sh            # patched QUIC library
+./scripts/frida/build-hook.sh                          # the NFC hook bundle (npm)
+./scripts/install-frida-inject.sh                      # frida-inject onto the phone
+cd android/namedrop-card && ./gradlew assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`--header ""` skips writing into a Proxmark3 checkout. The script writes:
+The build copies your TLS keypair (`scratchpad/asquic-keys/`) and the hook bundle into the APK,
+and stops with a clear message if either is missing. Your identity, keys and the generated
+`SnapBlobs.java` are all gitignored. Re-run the first two commands and rebuild together
+whenever you regenerate the identity, because the NFC half and the TLS half must match.
 
-| Output | Used by |
-|---|---|
-| `android/namedrop-card/app/src/main/java/com/namedrop/card/SnapBlobs.java` | this app (gitignored) |
-| `scratchpad/snap-identity.json` | `mdns-advertise.py`, `asquic-receiver.py`, the TLS cert |
+Then on the phone, **Magisk → Superuser → allow "NameDrop Card"**. Magisk v31 does not prompt;
+without the grant, Start shows `SU_DENIED`.
 
-If you build the APK on a different machine, copy `SnapBlobs.java` across. **Rebuild and
-reinstall the app, and re-run `mint-snapkey-cert.sh`, whenever you run with `--regenerate`.** The app bakes in the identity; if it
-drifts from the receiver's, iOS resolves a UUID nobody is serving. The app shows its
-`listenerUUID` on screen, so you can check it against `snap-identity.json`.
+### Use
 
-## 2. Build and install
+1. Open **NameDrop Card**, set your card with **Edit**, and tap **Start NameDrop**. A few seconds
+   later the NFC hook is in (`HOOK active rm-listen` in the log); bumps work before that too, just
+   less reliably.
+2. iPhone: unlocked, AirDrop set to **Everyone**, any screen **without a share sheet up** (a share
+   sheet makes it the *sender* of a file, a different flow).
+3. Bump the iPhone's top edge against the **middle of the Pixel's back**, where its NFC antenna is.
+   Tap **Share** on the iPhone when NameDrop appears. The Pixel shows the iPhone's card; **Save to
+   Contacts** keeps it.
+4. Bump again whenever you like. Exchanges back to back work.
 
-```bash
-cd android/namedrop-card
-export ANDROID_HOME=~/Android/Sdk        # or ~/Library/Android/sdk on a Mac
-./flupke-patch/build.sh                  # once: the patched HTTP/3 library the receiver uses
-./gradlew assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
+Keep **Quick Share closed** (split screen counts: Google Play services then takes the NFC card
+slot and answers the bump itself) and the **Wi-Fi hotspot off** (it blocks the AWDL link).
 
-The build fails with `cannot find symbol SnapBlobs` until step 1 has run, and with a missing
-`flupke-0.9.4-namedrop.jar` until `flupke-patch/build.sh` has run.
+The three looks (Glow, Courier, iOS) are only the on-screen animation; the protocol is the same.
 
-## 3. Bring up the Linux receivers
+### Logs
 
-Same as the Proxmark3 setup: make the cert carrying SNAP key 1
-(`./scripts/mint-snapkey-cert.sh`), then bring up AWDL,
-`mdns-advertise.py` and `asquic-receiver.py`, and run `receiver-preflight.py` until it
-passes. See steps 3 and 4 of the [main README](../../README.md#running-it).
-
-## 4. Bump
-
-**Android phone:**
-- NFC on. Open **NameDrop Card** and **leave it in the foreground**. The status line should
-  read `boop AID routed to us=yes`.
-- The app is only a card while it is on screen. Leaving it hands card routing back to Google
-  Wallet and stops ECP emission. The app keeps the screen on by itself.
-
-**iPhone:**
-- Unlocked, AirDrop set to **Everyone**, on the **home screen with no share sheet up**. A share
-  sheet makes the iPhone the *sender*, which is a different flow.
-
-**The tap:**
-- Line the iPhone's top edge up with the Android phone's **NFC antenna**. On a Pixel that is
-  **mid-body on the back**, not at the top like an iPhone's. Other phones vary.
-- I found it works best with the **Pixel on top**: iPhone face-up on the table, Pixel's back
-  lowered onto its top edge.
-- **Tap, don't park.** Touch, lift a few cm, and come back every 3–5 s. The phone is only
-  selectable in the 2 s quiet window between 0.5 s emission bursts.
-- When the NameDrop prompt appears, tap **Share**.
-
-Healthy output in `adb logcat -s NDCARD` looks like this:
+`adb logcat -s NDHCE`. A good bump in each direction:
 
 ```
-[SNAP] SELECT com.apple.boop -- PEER FLOW
-[SNAP] iOS pushed its ServerInfo (238 B) -> ours (238 B), echoing com.apple.boop.SNAP
-[SNAP] capabilities push (85 B) -> redirect 6A88 + session id
-[SNAP] SELECT com.apple.boop -- PEER FLOW
-[SNAP] iOS RESUMED our session -> capabilities blob (85 B)
+iPhone reads us:   [SNAP] iOS pushed its ServerInfo … ANNOUNCING <uuid> … iOS RESUMED our session
+                   NAMEDROP PEER …  NAMEDROP RECEIVED <name>
+we read iPhone:    READER outcome REDIRECTED … READER outcome RESUMED
+                   SEND found <uuid>._asquic._udp … /Hello -> 200 … /Ask -> 200 … /Exchange -> 200
+                   NAMEDROP RECEIVED <name>
+guard at work:     HOOK_GUARD {"ev":"drop",…,"card_ms":11}
 ```
 
-That is one full handshake: two boop selects, one ServerInfo, one resume. After that the
-NFC half is done, and `asquic-receiver.py` should log `/Ask` → `/Exchange` within seconds.
+To see the iPhone's side, cable it to a Mac and run `sudo ./scripts/iphone-log-collect.sh 2` after
+a bump; read `nfcd`, `rapportd` and `sharingd` from the archive with `log show --archive`.
 
-## Troubleshooting
+### Troubleshooting
 
 | Symptom | Cause |
 |---|---|
-| Only `D2760000850101` selects and `ndefRefused` climbing, no `boop` | iOS is reading you as a tag: it never heard the ECP frames. Usually geometry (try mid-body), or a phone whose NFC controller ignores the annotation. A few NDEF refusals *between* boop selects are normal on the home screen. |
-| ServerInfo label is `com.apple.airdrop.sharesheet` (248 B) | The iPhone had a share sheet up. Go back to the home screen. |
-| Handshake completes, iPhone shows "Waiting", then "Error Sharing" | The Linux side is not serving. Most often the AR9271 re-enumerated on USB and the receivers are bound to a dead `awdl0`. Restart `awdl-up.sh` and both receivers, then re-run `receiver-preflight.py`. Also check that the app's `listenerUUID` matches `snap-identity.json`. |
-| `boop AID routed to us=NO` | Another app holds the preferred service. Make sure this app is in the foreground, and that NFC is on. |
-| "stray tag swallowed" in the log | Something readable (a Proxmark3, a card) is in the field. Move it away. |
-| `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | Installed before from another machine's debug keystore. `adb uninstall com.namedrop.card` first. |
+| `SU_DENIED` | Grant the app in Magisk → Superuser. |
+| `HOOK unavailable: /data/local/tmp/frida-inject missing` | Run `scripts/install-frida-inject.sh`. Without the hook it still works, with more misses. |
+| `HOOK failed … Operation was cancelled` | An earlier frida-inject was killed mid-script and left its agent loaded. **Reboot** the phone; don't kill the NFC service. |
+| Start fails with a `NullPointerException` from `IMoseyService.start` | The Wi-Fi hotspot is on. Turn it off. |
+| Only `D2760000850101` selects, never boop | iOS reads the Pixel as a plain tag. Check Quick Share is closed and you're bumping mid-body. |
+| ServerInfo label `com.apple.airdrop.sharesheet` (248 B) | The iPhone had a share sheet up. |
+| Anything got worse after an update | Try without the activation guard: `adb shell su -c 'touch /data/local/tmp/namedrop/no-guard'`, then NameDrop off and on (`rm` the file to undo). |
 
-## How it works, briefly
+## Unrooted phone + Linux
 
-- **`EcpEmitter`** puts the ECP frame in reader mode's polling-loop annotation. An
-  unprivileged app can't emit and listen as a card in one call, because that configuration
-  (`flags 0x1000`, tech mask 0) is privilege-gated. So it **toggles**: 500 ms of reader mode
-  (`flags 0x1181`) to emit, then 2000 ms with reader mode off to act as a card. NameDrop-TCI
-  and AirDrop-TCI frames alternate across bursts, because only one annotation slot works. The
-  NameDrop payload rotates each burst, because iOS debounces a repeated frame. The controller
-  appends CRC_A itself.
-- **`NameDropHceService`** claims the boop AID prefix `A000000858` and refuses NFC Forum Type 4
-  reads with `6A82`, just as the Proxmark3 firmware does. Answering Background Tag Reading
-  lets iOS finish as a tag read and never escalate to NameDrop.
-- **`SnapApplet`** is a straight port of the handshake in `firmware/hf_namedrop.c`. It has no
-  Android imports, so it can be replayed on a desktop JVM. It echoes the reader's service
-  label and timestamp, as a real card does.
-- **`MainActivity`** holds the preferred-service slot and foreground dispatch. It also never
-  starts an emission burst while an ISO-DEP session is in flight, because raising our own field
-  would tear the handshake down.
-- **`h3/NameDropReceiver`** is the QUIC/HTTP-3 receiver for the rooted setup. It isn't started by
-  the app: `android/awdl-root/` runs it as root with `app_process`, using the APK as its classpath.
+The phone is only the NFC card here; the Linux machine serves the exchange. Build as above but
+skip the Frida steps (the hook needs root), and build `SnapBlobs.java` **on the Linux receiver** so
+both halves share one identity (copy `SnapBlobs.java` to the build machine if it differs). Bring
+up the Linux receivers as in steps 3 and 4 of the [main README](../../README.md#running-it).
+
+Arm the card over adb (the app persists this across restarts):
+
+```bash
+adb shell am broadcast -p com.namedrop.card -a com.namedrop.card.SET_MODE \
+    --es mode emit_cycle --ei on_ms 500 --ei off_ms 2000 --ei nd_per_ad 3 --ez answer_ndef false
+```
+
+Keep the app in the foreground (it is only a card while on screen). **Tap, don't park:** touch,
+lift a few cm, come back every 3–5 s. Unrooted, the phone can emit the ECP frame or be a card but
+not both at once, so it alternates (0.5 s emitting, 2 s listening), and a tap in the wrong window
+reads as a tag. Expect several taps per exchange.
+
+## How it works
+
+**The bump (NFC).** iOS decides whether a device is a NameDrop peer from the ECP frame it hears in
+the reader's polling loop. `EcpEmitter` puts Apple's NameDrop and AirDrop ECP frames into reader
+mode's polling-loop annotation (`READER_TECH_A_POLLING_LOOP_ANNOTATION`), alternating 3:1. iOS
+acts on the **first** frame it hears when it enters a field, and ignores the Pixel's default
+polling frame, so whenever the hook is live the app never lets the default frame on the air.
+`NameDropHceService` + `SnapApplet` answer the `com.apple.boop.SNAP` handshake as the card
+(SELECT, mirror the reader's ServerInfo, redirect `6A88`, resume), and refuse NFC Forum tag reads
+with `6A82` so iOS doesn't settle for a tag.
+
+**Both roles.** After an exchange an iPhone often switches to being the *card*. Our poll then
+catches it, and `SnapReader` runs the same handshake as the *reader*. The iPhone's redirect names a
+delay (~0.7 s) and keeps card emulation up only ~1.0 s, so the app drops the link at once with
+`NfcAdapter.ignore()` and re-finds the phone inside that window. In that role the iPhone is the
+QUIC **server**: it announces its own `_asquic` listener on the link, and `MdnsPeerWatch` +
+`NameDropSender` connect to it as the client (`/Hello`, `/Ask`, `/Exchange`), presenting our SNAP
+key-1 certificate, which the iPhone requires before it answers.
+
+**The link (AWDL, root).** Google already ships AWDL on the Pixel for Quick Share's AirDrop
+interop: the `mosey` stack exposes the link as `mosey0`. Ordinary apps can't reach it. The app's
+root engine (`root/Engine`, started through Magisk `su` with the APK as its classpath):
+- calls `IMoseyService.start()` with the arguments Google's app uses, so `mosey0` comes up with
+  Quick Share closed, for as long as the engine holds the Binder token;
+- adds an IPv6 rule pointing `mosey0` at its routing table (a link raised this way has no Android
+  `Network`, so without the rule every reply fails `ENETUNREACH` and the iPhone shows "Error
+  Sharing");
+- announces `<listenerUUID>._asquic._udp` on `mosey0` from port 5353, which `mosey_daemon` turns into
+  an AWDL service response, and serves it with `h3/NameDropReceiver` (QUIC + HTTP/3).
+
+**A fresh listener UUID per bump.** The listener UUID goes over NFC as SNAP key 2 and is the mDNS
+instance the iPhone resolves. With a fixed one, an iPhone that had just exchanged with us answered
+from its mDNS cache before its AWDL path was back, failed with "no route", and sat on "Waiting…".
+iOS itself uses a new one per bump, so this app does too (`SnapIdentity`): a new UUID each
+handshake, announced only from then on, with a TTL-0 goodbye for the previous one. The TLS key
+(SNAP key 1) stays the same.
+
+**The NFC hook (root).** Android can't ask for "poll with an annotation AND stay a card": the
+framework disables listening in reader mode. `scripts/frida/nfc-coexist-hook.js`, injected into
+`com.google.android.nfc` with `frida-inject`, rewrites that one discovery configuration so the
+Pixel emits and stays a card. It also carries an **activation guard**: the app re-arms reader mode
+several times a second, and a re-arm landing just after an iPhone activates the card used to tear
+the handshake down; while an activation is live, the guard drops the app's re-arms at the binder
+entry (it never calls back into the NFC stack). Detaching the hook restores the stock code.
+
+**The QUIC/HTTP-3 stack on Android.** Kwik 0.12.1 + Agent15 4.0 + Flupke 0.9.4, with:
+- the EC key and cert loaded through a PKCS12 `KeyStore` (Agent15's PEM path is RSA-only);
+- `AndroidKeyExchangeFactory`: X25519 via Conscrypt's `XDH` (Agent15's needs JDK-only APIs);
+- `flupke-patch`: accept requests with no `:authority` (iOS sends none);
+- `kwik-patch`: advertise `max_udp_payload_size` 1350 (`mosey0`'s MTU drops larger iPhone
+  packets) and accept an iPhone's Initial in a datagram under 1200 B;
+- close only once the `/Exchange` reply is acknowledged (`h3/AckWatch`);
+- a minimal HTTP/3 client for the sender role (`NameDropSender`), since Android has no
+  `java.net.http`;
+- small stand-ins for JDK classes Kwik and Flupke reference (`java.lang.management`,
+  `javax.management`, `java.net.http.HttpHeaders`).
+
+## Tests (desktop, no phone)
+
+```bash
+./scripts/test-snap-reader.sh   # SnapReader vs our own SnapApplet, byte-identical to a real iPhone reader
+./scripts/test-sender.sh        # an iPhone's captured _asquic announcement; sender <-> receiver over a link-local
+```
+
+## The iOS look
+
+`android/namedrop-ui` is a dependency-free Java library that draws the NameDrop animation, sound
+and haptics, with a demo app of its own (see its README). The home screen's **iOS** look uses it.

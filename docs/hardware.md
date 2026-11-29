@@ -79,7 +79,7 @@ the air. See [../android/namedrop-card/README.md](../android/namedrop-card/READM
 
 Unrooted, the phone does the NFC half only and still needs the AR9271 + Linux machine for AWDL
 and QUIC. **Rooted, a Pixel 9 needs neither:** it uses Google's own AWDL stack (`mosey`) for the
-link. See [../android/awdl-root/README.md](../android/awdl-root/README.md).
+link. See [../android/namedrop-card/README.md](../android/namedrop-card/README.md#rooted-pixel).
 
 Pixel antenna placement differs from an iPhone's: the coil is **mid-body** on the back.
 

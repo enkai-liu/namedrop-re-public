@@ -23,3 +23,6 @@ dependencyResolutionManagement {
 rootProject.name = "namedrop-card"
 
 include(":app")
+// the NameDrop animation library (android/namedrop-ui/ui), shown by the home screen's "iOS" look.
+include(":ui")
+project(":ui").projectDir = file("../namedrop-ui/ui")
