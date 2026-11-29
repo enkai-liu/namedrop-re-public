@@ -4,7 +4,7 @@ An implementation of Apple's NameDrop protocol. Tap an iPhone against a Proxmark
 Android phone, receive the iPhone's contact card over QUIC, and send one back. On a rooted
 Pixel 9 the whole exchange runs on the phone alone, in both directions, from one button.
 
-https://github.com/user-attachments/assets/d89eb796-a2ed-4275-a1fc-01187c6cd0de
+[Watch the 16-second NameDrop demo](assets/namedrop-demo.mov)
 
 There are two ways to run it:
 
