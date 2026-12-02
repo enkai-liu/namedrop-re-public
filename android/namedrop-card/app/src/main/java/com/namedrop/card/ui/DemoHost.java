@@ -44,10 +44,17 @@ public final class DemoHost implements HomeScreen.Host {
     @Override public boolean isEngaged() { return engaged; }
     @Override public String engineState() { return state; }
     @Override public boolean iPhoneInSession() { return inSession; }
+    @Override public long cardActivations() { return 0; }
+    @Override public boolean cardActive() { return inSession; }
+    @Override public long lastActivationAt() { return 0; }
+    @Override public long handshakeCount() { return 0; }
+    @Override public long redirectCount() { return 0; }
+    @Override public long lastRedirectAt() { return 0; }
     @Override public File lastCardFile() { return card; }
     @Override public void cardChanged() { }
     @Override public void openConsole() { }
     @Override public void pickPhoto() { }
+    @Override public void pickFileToSend() { }
 
     @Override
     public void toggleNameDrop() {
@@ -68,7 +75,6 @@ public final class DemoHost implements HomeScreen.Host {
     }
 
     private void bursts(int left) {
-        if (home != null) home.onBurst();
         if (left > 1) {
             h.postDelayed(() -> bursts(left - 1), BURST_MS);
         } else {

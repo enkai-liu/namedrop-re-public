@@ -21,7 +21,7 @@ import java.util.zip.Inflater;
  *
  * The cpio holds `.`, `./<file>`, `./._<file>` (the AppleDouble sidecar, magic 00051607) and
  * TRAILER!!!. We keep the files and drop the AppleDouble sidecars (Finder metadata, quarantine).
- * the project notes.dvzip is a
+ * the project notes; the fixture tools/fixtures/macos-upload-test-txt.dvzip is a
  * real macOS /Upload.
  */
 public final class AirDropFiles {
@@ -37,7 +37,17 @@ public final class AirDropFiles {
                 if (off + 4 > raw.length) return null;
                 int len = ((raw[off] & 0xff) << 24) | ((raw[off + 1] & 0xff) << 16) | ((raw[off + 2] & 0xff) << 8) | (raw[off + 3] & 0xff);
                 off += 4;
-                if (len < 0 || off + len > raw.length) return null;
+                // High bit set = a STORED block: the next len & 0x7fffffff bytes are raw, not zlib.
+                // iOS uses it for data that does not compress (a real iPhone's HEIC, 2026-11-29: 15 zlib
+                // + 16 stored 128 KiB blocks). Missing this rejected every photo with a 400.
+                if (len < 0) {
+                    len &= 0x7fffffff;
+                    if (off + len > raw.length) return null;
+                    out.write(raw, off, len);
+                    off += len;
+                    continue;
+                }
+                if (off + len > raw.length) return null;
                 Inflater inf = new Inflater();
                 inf.setInput(raw, off, len);
                 byte[] buf = new byte[8192];

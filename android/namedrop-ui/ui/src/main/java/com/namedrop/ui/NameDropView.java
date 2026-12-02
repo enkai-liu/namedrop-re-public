@@ -43,7 +43,7 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
      * Override the charge length. The 1.8 s default matches the reference recording, where the charge
      * starts as the phones approach. A host that only learns of the bump at the NFC SELECT starts late,
      * and a real handshake then finishes about 1.0 s later; a full 1.8 s charge would pop about a
-     * second after the iPhone does (namedrop-card, 2026-11-28). Clamped to 0.4–3 s.
+     * second after the iPhone does (hce-probe, 2026-11-28). Clamped to 0.4–3 s.
      */
     public void setChargeSeconds(float s) {
         chargeS = Math.max(0.4f, Math.min(3f, s));
@@ -53,6 +53,14 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
     /** ...and takes this long to reach full size. */
     public static final float CARD_GROW_S = 0.48f;
     public static final float DISMISS_S = 0.35f;
+    /**
+     * A bump that never became NameDrop (the iPhone read us as a tag, or walked away): as on the
+     * iPhone, the glow rises partway and then sinks back. It holds at least this long from the bump
+     * before sinking, so a ~70 ms tag read is still visible...
+     */
+    public static final float FIZZLE_MIN_S = 0.50f;
+    /** ...and sinks back over this long. */
+    public static final float FIZZLE_FALL_S = 0.60f;
     private static final float SWAP_S = 0.22f;
 
     private final Backdrop backdrop;
@@ -63,6 +71,15 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
     private boolean active;
     private boolean handshake;
     private long tBump = -1, tPop = -1, tDismiss = -1, tSwap = -1;
+    /**
+     * The bump so far is only a tag read: the glow holds (breathing) at TENTATIVE_P instead of building to
+     * the pop, until onBumpContinued (it is NameDrop) or onBumpFizzled (it is not).
+     */
+    private boolean tentative;
+    /** onBumpFizzled() was called: sink back once FIZZLE_MIN_S has passed. */
+    private boolean fizzle;
+    /** The current dismiss is a fizzle (slower fall, and a new bump may still catch it). */
+    private boolean fizzling;
     private ContactCard pendingCard;
     private ContactCardView.Mode pendingMode;
     private String pendingMessage;
@@ -121,13 +138,40 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
 
     @Override
     public void onBumpStarted(Bitmap still, ContactCard mine) {
+        onBumpStarted(still, mine, SystemClock.uptimeMillis());
+    }
+
+    /**
+     * As {@link #onBumpStarted(Bitmap, ContactCard)}, with the charge clock started at
+     * {@code startedAtUptimeMs} (SystemClock.uptimeMillis()) instead of now. The host learns of a
+     * bump after the other phone has already begun to glow; back-dating opens the charge partway,
+     * in step with it. Clamped to at most half the charge in the past.
+     */
+    public void onBumpStarted(Bitmap still, ContactCard mine, long startedAtUptimeMs) {
+        onBumpStarted(still, mine, startedAtUptimeMs, false);
+    }
+
+    /**
+     * {@code tentative}: the host is not yet sure this is NameDrop (an iPhone read us as a tag, and
+     * may still send the boop in a later activation). The glow rises to {@link #TENTATIVE_P} and
+     * breathes there, so repeated tag reads read as one live glow, not a string of partial ones.
+     */
+    public void onBumpStarted(Bitmap still, ContactCard mine, long startedAtUptimeMs, boolean tentative) {
+        long now = SystemClock.uptimeMillis();
+        long earliest = now - (long) (chargeS * 500f);
+        startedAtUptimeMs = Math.max(earliest, Math.min(now, startedAtUptimeMs));
         backdrop.setStill(still);
         current = mine;
         card.show(mine, ContactCardView.Mode.PROMPT, null);
         card.setAlpha(0f);
         handshake = false;
-        tBump = SystemClock.uptimeMillis();
-        tPop = tDismiss = tSwap = -1;
+        tBump = startedAtUptimeMs;
+        tPop = tDismiss = tSwap = tHs = -1;
+        fizzle = fizzling = false;
+        this.tentative = tentative;
+        aim(tBump, 0f, tBump + (long) (chargeS * 1000f));
+        Log.i(TAG, "glow bump start" + (tentative ? " (tag read: hold)" : "") + ", clock back-dated "
+                + (now - tBump) + " ms");
         setVisibility(VISIBLE);
         feedback.charge();
         if (!active) {
@@ -136,9 +180,113 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
         }
     }
 
+    /**
+     * The bump did not turn into NameDrop: let the glow stand for at least {@link #FIZZLE_MIN_S},
+     * then sink back and disappear (onDismissed follows). No-op once the pop has happened.
+     */
+    @Override
+    public void onBumpFizzled() {
+        if (!active || tPop >= 0 || handshake) return;
+        fizzle = true;
+    }
+
+    /**
+     * The bump that was held (tag reads) or fizzling became NameDrop after all: carry on climbing
+     * from what is on screen now, aimed {@link #chargeS} ahead until the host says better.
+     */
+    @Override
+    public void onBumpContinued() {
+        if (!active || tPop >= 0) return;
+        long now = SystemClock.uptimeMillis();
+        if (!tentative && !(fizzling && tDismiss >= 0)) return;
+        float p = shownProgress(now);
+        if (fizzling && tDismiss >= 0) {
+            p *= 1f - ease(clamp01((now - tDismiss) / 1000f / FIZZLE_FALL_S));   // what the fade shows
+            tDismiss = -1;
+            feedback.charge();
+        }
+        fizzle = fizzling = false;
+        tentative = false;
+        aim(now, p, now + (long) (chargeS * 1000f * (1f - p)));
+        Log.i(TAG, "glow continued from p=" + String.format(java.util.Locale.ROOT, "%.2f", p));
+    }
+
+    /**
+     * The host's best estimate of when the handshake will land (SystemClock.uptimeMillis()). The
+     * climb re-aims from where it stands now so it arrives just under the top at that moment,
+     * moving the whole time. hce-probe calls this at the SNAP redirect, ~1 s before the resume.
+     */
+    public void expectHandshakeAt(long atUptimeMs) {
+        if (!active || tPop >= 0 || handshake || tentative || (fizzling && tDismiss >= 0)) return;
+        long now = SystemClock.uptimeMillis();
+        float p = preProgress(now);
+        aim(now, p, Math.max(now + 150, atUptimeMs));
+        Log.i(TAG, "glow aimed: p=" + String.format(java.util.Locale.ROOT, "%.2f", p) + " now, "
+                + AIM_P + " in " + (tAim - now) + " ms");
+    }
+
     @Override
     public void onHandshakeComplete() {
-        handshake = true; // the pop itself is started from frame(), once the charge has had its minimum
+        fizzle = false;
+        if (fizzling && tDismiss >= 0) return;   // already sinking: too late for this bump
+        if (handshake) return;
+        long now = SystemClock.uptimeMillis();
+        pHs = tentative ? TENTATIVE_P : preProgress(now);
+        tentative = false;
+        handshake = true;
+        // From here the glow finishes its climb at full speed and pops on reaching the top (frame()).
+        tHs = now;
+        Log.i(TAG, "glow handshake at p=" + String.format(java.util.Locale.ROOT, "%.2f", pHs) + ", "
+                + (now - tAim) + " ms vs aim (+ = late), " + (now - tBump) + " ms after bump");
+    }
+
+    // ---- the climb: 0 at the bump, 1 at the top (the pop) ----
+    /**
+     * Before the handshake the glow climbs in a straight line from an anchor (tA, pA) to AIM_P at
+     * the expected handshake time tAim, then creeps toward CREEP_P if the handshake is late. It never
+     * reaches the top on its own: a glow parked at the top until the handshake popped late
+     * (user, 2026-11-29), and so did one that slowed hard near the top (it looked stuck).
+     */
+    private static final float AIM_P = 0.90f, CREEP_P = 0.97f, CREEP_S = 0.8f;
+    /** Where a tag-read glow holds, and how much it breathes there. */
+    private static final float TENTATIVE_P = 0.40f, BREATHE = 0.10f;
+    /** After the handshake: the rest of the climb takes this long at most, and at least. */
+    private static final float FINISH_MAX_S = 0.25f, FINISH_MIN_S = 0.08f;
+
+    private long tA, tAim;
+    private float pA;
+    /** When the handshake landed, and how far up the glow was then. */
+    private long tHs = -1;
+    private float pHs;
+    /** The level a fizzle sinks from. */
+    private float pTurn;
+
+    private void aim(long fromT, float fromP, long atT) {
+        tA = fromT;
+        pA = Math.min(fromP, AIM_P);
+        tAim = Math.max(fromT + 1, atT);
+    }
+
+    private float preProgress(long now) {
+        if (now <= tAim) return pA + (AIM_P - pA) * clamp01((now - tA) / (float) (tAim - tA));
+        return AIM_P + (CREEP_P - AIM_P) * (1f - (float) Math.exp(-(now - tAim) / 1000f / CREEP_S));
+    }
+
+    /** What the glow shows now, before any fizzle fade is applied. */
+    private float shownProgress(long now) {
+        // A fizzle holds its level; the dismiss fade in frame() takes it down.
+        if (fizzling && tDismiss >= 0) return pTurn;
+        if (handshake && tHs >= 0) {
+            float finish = Math.max(FINISH_MIN_S, Math.min(FINISH_MAX_S, (1f - pHs) * chargeS));
+            return Math.min(1f, pHs + (1f - pHs) * ((now - tHs) / 1000f / finish));
+        }
+        float p = preProgress(now);
+        if (tentative && p >= TENTATIVE_P) {
+            // Held on tag reads: breathe gently around the hold level so it never looks frozen.
+            float t = (now - tBump) / 1000f;
+            p = TENTATIVE_P * (1f - BREATHE * 0.5f * (1f - (float) Math.cos(t * 2.0 * Math.PI / 1.4)));
+        }
+        return Math.min(p, tentative ? TENTATIVE_P : 1f);
     }
 
     @Override
@@ -187,31 +335,44 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
         float w = getWidth(), h = getHeight();
         float tc = (now - tBump) / 1000f;
 
-        if (handshake && tPop < 0 && tc >= chargeS) {
+        if (fizzle && tPop < 0 && tDismiss < 0 && tc >= FIZZLE_MIN_S) {
+            fizzle = false;
+            pTurn = shownProgress(now);
+            Log.i(TAG, "glow fizzle (no NameDrop) at p=" + String.format(java.util.Locale.ROOT, "%.2f", pTurn));
+            fizzling = true;
+            tDismiss = now;
+            tentative = false;
+            feedback.cancel();
+        }
+        float pr = shownProgress(now);
+        if (handshake && tPop < 0 && tDismiss < 0 && pr >= 1f) {
             tPop = now;
             feedback.pop();
+            Log.i(TAG, "glow pop " + (now - tHs) + " ms after the handshake");
         }
         float tp = tPop < 0 ? -1f : (now - tPop) / 1000f;
 
         // --- charge ---
-        float charge = ease(clamp01(tc / chargeS));
+        float charge = ease(pr);
         float blur = charge;
         float dim = 0.22f * charge;
         // The top glow is there from the first frame and builds steadily (recording: visible at
         // +0.1 s), so it rises fast and keeps going rather than easing in.
-        float glow = 0.75f * easeOut(clamp01(tc / chargeS));
+        float glow = 0.75f * easeOut(pr);
         float domeR = 0f, domeA = 0f, push = 0f, ringR = 0f, ringA = 0f;
 
         // --- the rising glow: bottom edge -> top edge over the charge, then waits there for the
         // handshake (breathing a little) and is swallowed by the pop ---
         // Recording: a small warm smudge about a quarter of the way up, widening as it climbs,
         // merging into the top glow just before the pop.
-        float rp = clamp01(tc / chargeS);
+        float rp = pr;
         float riseY = lerp(h * 0.76f, h * 0.02f, rp * (0.85f + 0.15f * rp));
         float riseW = lerp(w * 0.16f, w * 0.80f, easeOut(rp));
         float riseH = lerp(h * 0.045f, h * 0.24f, easeOut(rp));
         float riseA = 0.9f * step(tc, 0f, 0.25f);
-        if (rp >= 1f && tPop < 0) riseA *= 0.85f + 0.15f * (float) Math.sin((tc - chargeS) * 6.0);
+        // Late handshake, creeping just under the top: breathe a little.
+        if (!handshake && !tentative && tPop < 0 && now > tAim)
+            riseA *= 0.85f + 0.15f * (float) Math.sin((now - tAim) / 1000f * 6.0);
 
         // --- pop ---
         if (tp >= 0f) {
@@ -263,7 +424,7 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
 
         // --- dismiss: everything back to the untouched still, then gone ---
         if (tDismiss >= 0) {
-            float g = ease(clamp01((now - tDismiss) / 1000f / DISMISS_S));
+            float g = ease(clamp01((now - tDismiss) / 1000f / (fizzling ? FIZZLE_FALL_S : DISMISS_S)));
             float k = 1f - g;
             blur *= k;
             dim *= k;
@@ -299,6 +460,7 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
 
     private void finish() {
         active = false;
+        fizzle = fizzling = false;
         feedback.cancel();
         setVisibility(INVISIBLE);
         card.setRenderEffect(null);

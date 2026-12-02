@@ -55,7 +55,21 @@ public final class SnapReader {
      */
     static final long RESUME_WINDOW_MS = 1500;
     private static final long CF_EPOCH_UNIX_S = 978307200L;
-    private static final int SI_UUID_OFF = SnapIdentity.offsetIn(SnapBlobs.SERVERINFO);
+    private static final int TAIL_UUID_OFF = SnapIdentity.offsetIn(SnapBlobs.SI_TAIL);
+
+    /** CBOR text items for SNAP key 1, the service label (the only difference between the two flows). */
+    static final byte[] LABEL_NAMEDROP = cborText("com.apple.boop.SNAP");          // 20 B -> 238 B ServerInfo
+    static final byte[] LABEL_SHARESHEET = cborText("com.apple.airdrop.sharesheet"); // 30 B -> 248 B ServerInfo
+
+    /**
+     * Offer the share-sheet flow (we SEND files) instead of NameDrop (2026-11-29). On iOS the sender is
+     * the side with the share sheet up, and its label `com.apple.airdrop.sharesheet` is what told our
+     * card it was about to RECEIVE (pixel-airdrop-file-receive-20261129: the iPhone, as reader, pushed
+     * the 248 B ServerInfo, then connected to us and sent /Ask + /Upload). Set by OutgoingFiles while a
+     * file is queued. Whether an iPhone with no share sheet up accepts this from a reader is the open
+     * question this exists to answer.
+     */
+    public static volatile boolean offerFiles = false;
 
     // Pending redirect (activation 1 done, activation 2 not yet). Static: one caught iPhone at a time.
     private static int pendingSession = -1;
@@ -131,7 +145,8 @@ public final class SnapReader {
             }
 
             step = "ServerInfo";
-            byte[] si = ourServerInfo(nowMs);
+            byte[] label = offerFiles ? LABEL_SHARESHEET : LABEL_NAMEDROP;
+            byte[] si = ourServerInfo(nowMs, label);
             byte[] r2 = link.transceive(apdu(0x03, si));
             log.add("READER pushed ServerInfo (" + si.length + " B) -> " + (r2.length - 2) + " B, SW "
                     + hex(tail(r2)));
@@ -144,7 +159,7 @@ public final class SnapReader {
                     + " spki=" + (peerSpkiHex == null ? "?" : peerSpkiHex.substring(0, Math.min(32, peerSpkiHex.length())) + "..."));
 
             step = "capabilities";
-            byte[] caps = SnapBlobs.CAPS;
+            byte[] caps = caps(label);
             byte[] r3 = link.transceive(apdu(0x03, caps));
             log.add("READER pushed capabilities (" + caps.length + " B) -> " + hex(r3));
             if (!sw(r3, 0x6A, 0x88)) {
@@ -171,14 +186,55 @@ public final class SnapReader {
     // ---- encoding ----------------------------------------------------------------------
 
     static byte[] ourServerInfo(long nowMs) {
-        byte[] si = SnapBlobs.SERVERINFO.clone();
+        return ourServerInfo(nowMs, LABEL_NAMEDROP);
+    }
+
+    /**
+     * SI_HEAD + label + SI_TAIL (the same splice our card makes when it echoes a reader). With the
+     * NameDrop label this is byte-identical to SnapBlobs.SERVERINFO (scripts/test-snap-reader.sh).
+     */
+    static byte[] ourServerInfo(long nowMs, byte[] label) {
+        int hl = SnapBlobs.SI_HEAD.length, base = hl + label.length;
+        byte[] si = new byte[base + SnapBlobs.SI_TAIL.length];
+        System.arraycopy(SnapBlobs.SI_HEAD, 0, si, 0, hl);
+        System.arraycopy(label, 0, si, hl, label.length);
+        System.arraycopy(SnapBlobs.SI_TAIL, 0, si, base, SnapBlobs.SI_TAIL.length);
         // Key 2: fresh per handshake when SnapIdentity.rotate is on (see SnapIdentity).
-        System.arraycopy(SnapIdentity.forHandshake(), 0, si, SI_UUID_OFF, 16);
+        System.arraycopy(SnapIdentity.forHandshake(), 0, si, base + TAIL_UUID_OFF, 16);
         long cf = nowMs / 1000 - CF_EPOCH_UNIX_S;
         for (int i = 0; i < 4; i++) {
-            si[SnapBlobs.SI_TS_OFFSET + i] = (byte) (cf >>> (8 * i));
+            si[base + SnapBlobs.SI_TAIL_TS_OFF + i] = (byte) (cf >>> (8 * i));
         }
         return si;
+    }
+
+    /** The capabilities push for a label: CAPS with its key-1 label swapped (85 B NameDrop, 95 B share sheet). */
+    static byte[] caps(byte[] label) {
+        int hl = SnapBlobs.SI_HEAD.length;
+        int rest = hl + LABEL_NAMEDROP.length;
+        byte[] out = new byte[hl + label.length + SnapBlobs.CAPS.length - rest];
+        System.arraycopy(SnapBlobs.CAPS, 0, out, 0, hl);
+        System.arraycopy(label, 0, out, hl, label.length);
+        System.arraycopy(SnapBlobs.CAPS, rest, out, hl + label.length, SnapBlobs.CAPS.length - rest);
+        return out;
+    }
+
+    static byte[] cborText(String s) {
+        byte[] b = s.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        int h = b.length < 24 ? 1 : 2;
+        byte[] out = new byte[h + b.length];
+        if (h == 1) {
+            out[0] = (byte) (0x60 | b.length);
+        } else {
+            out[0] = 0x78;
+            out[1] = (byte) b.length;
+        }
+        System.arraycopy(b, 0, out, h, b.length);
+        return out;
+    }
+
+    public static synchronized String getPeerLabel() {
+        return peerLabel;
     }
 
     /** 00 CA 01 p2 Lc body 00 */

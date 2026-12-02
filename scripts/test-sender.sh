@@ -34,7 +34,7 @@ OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 SRC="$HP/app/src/main/java/com/namedrop/card/h3"
 "$JAVA_HOME/bin/javac" -nowarn -d "$OUT" -sourcepath "$HP/app/src/main/java" -cp "$CP:$ANDROID_JAR" \
-  "$SRC/NameDropReceiver.java" "$SRC/NameDropSender.java" "$SRC/MdnsPeerWatch.java" "$HP/tools/SenderCheck.java"
+  "$SRC/NameDropReceiver.java" "$SRC/NameDropSender.java" "$SRC/MdnsPeerWatch.java" "$SRC/AirDropSend.java" "$SRC/AirDropFiles.java" "$HP/tools/SenderCheck.java"
 # Kwik/receiver chatter is hidden; GREPV='^$' shows everything.
 DEFAULT_GREPV='^(\[|[0-9][0-9]:[0-9][0-9]|.*[Kk]wik)'
 GREPV="${GREPV:-$DEFAULT_GREPV}"

@@ -3,7 +3,7 @@ package com.namedrop.ui;
 import android.graphics.Bitmap;
 
 /**
- * The whole integration surface. The host (namedrop-card) calls these as the real exchange progresses;
+ * The whole integration surface. The host (hce-probe) calls these as the real exchange progresses;
  * the demo app calls the same methods from buttons and adb broadcasts.
  *
  * Call every method on the main thread. None of them block.
@@ -11,6 +11,7 @@ import android.graphics.Bitmap;
  * Expected order:
  *   onBumpStarted -> onHandshakeComplete -> [user taps Share / Receive Only] -> onWaiting
  *   -> onCardReceived | onFailed -> dismiss
+ *   or: onBumpStarted -> onBumpFizzled (-> onBumpContinued, back on the main path)
  */
 public interface NameDropUi {
 
@@ -23,6 +24,15 @@ public interface NameDropUi {
      * @param mine     our own card, shown once the pop has played.
      */
     void onBumpStarted(Bitmap backdrop, ContactCard mine);
+
+    /**
+     * The bump will not become NameDrop (a plain tag read, or the iPhone moved away before the
+     * handshake): the glow rises partway, then sinks back, as on the iPhone. Then onDismissed.
+     */
+    void onBumpFizzled();
+
+    /** A fizzling bump became NameDrop after all: stop sinking and keep charging. */
+    void onBumpContinued();
 
     /** SNAP handshake finished. Plays the pop (ripple, sound, haptic) and brings in our card. */
     void onHandshakeComplete();

@@ -52,6 +52,10 @@ var GUARD_MAX_MS = 1500;
 var CARD_SINCE = 0;          // ms timestamp of the live card activation, 0 = none
 var GUARD_DROPS = 0;
 
+// The annotation the app sends for a listen-only gap. Never aired: the gap polls nothing.
+// Keep in step with EcpEmitter.GAP_ANNOTATION_HEX.
+var GAP_HEX = "4e4447415000";   // "NDGAP\0"
+
 function hex(a) {
   if (a === null) return "null";
   var s = "";
@@ -98,6 +102,15 @@ Java.perform(function () {
     var ann = p.techAPollingLoopAnnotation();
     var extra = p.extraAnnotation();
     var ours = ann !== null && (tech & 1) !== 0 && VARIANT !== "off";
+    if (ours && hex(ann) === GAP_HEX) {
+      // The app's listen-only gap (2026-11-29): polling OFF (no field, no frame of any kind, the
+      // default 6A01CF0000 included), HCE listening ON, so the iPhone's NameDrop reader can poll us.
+      // Done here, natively, because the framework's own polling-off reader mode (flags 0x1000)
+      // latches polling off in NfcService (mPollingDisableDeathRecipients) until a flags-0 call,
+      // which airs the default frame. NfcService never sees a polling-off request this way.
+      log({ ev: "gap", tech_in: tech, restart: restart });
+      return this.doEnableDiscovery(0, false, false, true, null, null, restart);
+    }
     if (!ours) {
       log({ ev: "pass", tech: tech, lp: lp, rm: rm, hr: hr, ann: hex(ann), restart: restart });
       return enable.call(this, p, restart);

@@ -55,7 +55,7 @@ without the grant, Start shows `SU_DENIED`.
    later the NFC hook is in (`HOOK active rm-listen` in the log); bumps work before that too, just
    less reliably.
 2. iPhone: unlocked, AirDrop set to **Everyone**, any screen **without a share sheet up** (a share
-   sheet makes it the *sender* of a file, a different flow).
+   sheet makes it the *sender* of a file: see [Files](#files)).
 3. Bump the iPhone's top edge against the **middle of the Pixel's back**, where its NFC antenna is.
    Tap **Share** on the iPhone when NameDrop appears. The Pixel shows the iPhone's card; **Save to
    Contacts** keeps it.
@@ -64,7 +64,17 @@ without the grant, Start shows `SU_DENIED`.
 Keep **Quick Share closed** (split screen counts: Google Play services then takes the NFC card
 slot and answers the bump itself) and the **Wi-Fi hotspot off** (it blocks the AWDL link).
 
-The three looks (Glow, Courier, iOS) are only the on-screen animation; the protocol is the same.
+### Files
+
+The same bump also moves files, as NFC-initiated AirDrop. Switch the home screen to **Files**.
+
+- **iPhone → Pixel:** on the iPhone, share something, tap AirDrop, keep the share sheet open and
+  bump. There is no prompt on either phone; the file lands in `Download/AirDrop`.
+- **Pixel → iPhone:** tap **Send a file…** (or Android Share → **NameDrop to iPhone**), then bump an
+  iPhone on its home screen and accept on the iPhone. While a file is queued the Pixel steers the
+  iPhone into the NFC card role (through the ECP payload) and does not offer a contact exchange.
+
+Both run over the same HTTP/3 `_asquic` connection as NameDrop (`/Hello`, `/Ask`, `/Upload`).
 
 ### Logs
 
@@ -91,7 +101,7 @@ a bump; read `nfcd`, `rapportd` and `sharingd` from the archive with `log show -
 | `HOOK failed … Operation was cancelled` | An earlier frida-inject was killed mid-script and left its agent loaded. **Reboot** the phone; don't kill the NFC service. |
 | Start fails with a `NullPointerException` from `IMoseyService.start` | The Wi-Fi hotspot is on. Turn it off. |
 | Only `D2760000850101` selects, never boop | iOS reads the Pixel as a plain tag. Check Quick Share is closed and you're bumping mid-body. |
-| ServerInfo label `com.apple.airdrop.sharesheet` (248 B) | The iPhone had a share sheet up. |
+| ServerInfo label `com.apple.airdrop.sharesheet` (248 B) | The iPhone had a share sheet up: it sends a file instead of exchanging cards. |
 | Anything got worse after an update | Try without the activation guard: `adb shell su -c 'touch /data/local/tmp/namedrop/no-guard'`, then NameDrop off and on (`rm` the file to undo). |
 
 ## Unrooted phone + Linux
@@ -180,4 +190,4 @@ entry (it never calls back into the NFC stack). Detaching the hook restores the 
 ## The iOS look
 
 `android/namedrop-ui` is a dependency-free Java library that draws the NameDrop animation, sound
-and haptics, with a demo app of its own (see its README). The home screen's **iOS** look uses it.
+and haptics, with a demo app of its own (see its README). The home screen uses it.

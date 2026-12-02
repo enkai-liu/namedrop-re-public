@@ -23,6 +23,25 @@
         android:allowBackup="false"
         android:label="NameDrop Card">
 
+        <!-- Share a file into NameDrop: it is queued to SEND to an iPhone on the next bump. -->
+        <activity
+            android:name=".ShareActivity"
+            android:exported="true"
+            android:label="NameDrop to iPhone"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

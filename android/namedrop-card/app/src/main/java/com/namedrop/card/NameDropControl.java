@@ -34,14 +34,49 @@ final class NameDropControl {
     static volatile long lastPeerMs = 0;
 
     /** Emitter timing while the hook is live; unhooked stays 500/2000 (the measured knee). */
-    // Hooked: short gap (it only re-arms the burst; the card answers during bursts).
-    static final int HOOKED_ON_MS = 500, HOOKED_OFF_MS = 150;
+    // Hooked: ON = the frame burst (the card answers during it too); OFF = the listen-only gap, the
+    // iPhone's only window to poll us as a reader. 300 ms since 2026-11-29 (gap A/B, iPhone nfcd log,
+    // share-sheet AirDrop takes): iPhone reader sessions found our card 6/6 at 300 vs 5/6 at 150 (and
+    // 0/2 in the 20:03 take), tag verdicts 8 vs 17, no fall-backs to our reader. Small n; no cost seen.
+    // evidence take pixel-gap-ab-20261129.
+    static final int HOOKED_ON_MS = 500, HOOKED_OFF_MS = 300;
     // Frames: 3 NameDrop bursts per AirDrop burst. NameDrop-ONLY was tried and is WORSE (2026-11-20,
     // same night, hooked 500/150): first boop per NameDrop-burst activation 6/9 under 3:1 vs 2/14
     // NameDrop-only. The boop comes in NameDrop bursts, but only while AirDrop frames are also on the
     // air -- a real iPhone sends both. Never drop the AirDrop frame. Ratio sweeps over adb:
     // emit_cycle --ei nd_per_ad N (EcpEmitter.NAMEDROP_ONLY = none).
     static final int ND_PER_AD = 3;
+
+    /**
+     * The hooked timing actually used: HOOKED_ON_MS/OFF_MS unless overridden over adb for an A/B (the OFF
+     * step is the listen-only gap, the iPhone's only chance to poll us as a reader). Persisted, so a Start
+     * or a relaunch keeps it; on_ms 0 restores the defaults.
+     *   adb shell am broadcast -p com.namedrop.card -a com.namedrop.card.SET_MODE \
+     *       --es mode hooked_cycle --ei on_ms 500 --ei off_ms 300
+     */
+    private static volatile int hookedOnMs = HOOKED_ON_MS, hookedOffMs = HOOKED_OFF_MS;
+
+    private static void loadHookedCycle(Context ctx) {
+        android.content.SharedPreferences p = ctx.getSharedPreferences("hooked_cycle", Context.MODE_PRIVATE);
+        hookedOnMs = p.getInt("on_ms", HOOKED_ON_MS);
+        hookedOffMs = p.getInt("off_ms", HOOKED_OFF_MS);
+    }
+
+    static void setHookedCycle(Context ctx, int onMs, int offMs) {
+        if (onMs <= 0 || offMs <= 0) {
+            onMs = HOOKED_ON_MS;
+            offMs = HOOKED_OFF_MS;
+        }
+        ctx.getSharedPreferences("hooked_cycle", Context.MODE_PRIVATE).edit()
+                .putInt("on_ms", onMs).putInt("off_ms", offMs).apply();
+        hookedOnMs = onMs;
+        hookedOffMs = offMs;
+        boolean live = hooked || hookPending;
+        Probe.line("HOOKED CYCLE -> on=" + onMs + "ms off(gap)=" + offMs + "ms"
+                + (onMs == HOOKED_ON_MS && offMs == HOOKED_OFF_MS ? " (default)" : " (override)")
+                + (live ? ", applied now" : ", applies at the next hooked Start"));
+        if (live) EcpEmitter.setCycle(onMs, offMs);
+    }
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -50,6 +85,19 @@ final class NameDropControl {
     private static volatile String state = "OFF";
     private static volatile String lastCard;
     private static volatile boolean hooked;
+    /** Engine started, hook not yet active or given up: keep the default frame off the air. */
+    private static volatile boolean hookPending;
+
+    static boolean isHookPending() {
+        return hookPending;
+    }
+
+    /** The live hook is the Frida script, which implements the listen-only gap (GAP_HEX). */
+    private static volatile boolean hookKnowsGap;
+
+    static boolean hookKnowsGap() {
+        return hookKnowsGap;
+    }
     private static volatile File lastCardFile;
 
     private NameDropControl() {
@@ -115,6 +163,29 @@ final class NameDropControl {
         });
     }
 
+    /** One line to a running engine, off the caller's thread (never blocks the NFC thread). */
+    static void sendLine(String line) {
+        HOLDS.execute(() -> {
+            synchronized (NameDropControl.class) {
+                if (stdin == null) return;
+                try {
+                    stdin.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+                    stdin.flush();
+                } catch (Exception e) {
+                    Log.w(TAG, "line '" + line + "': " + e);
+                }
+            }
+        });
+    }
+
+    /** Queue a file in the engine for the next bump (OutgoingFiles). */
+    static void sendFile(OutgoingFiles.Entry e) {
+        Base64.Encoder b = Base64.getEncoder();
+        sendLine("sendfile " + b.encodeToString(e.path.getBytes(StandardCharsets.UTF_8)) + " "
+                + b.encodeToString(e.name.getBytes(StandardCharsets.UTF_8)) + " "
+                + b.encodeToString(e.uti.getBytes(StandardCharsets.UTF_8)));
+    }
+
     /** Tell the engine which listener UUID we just handed out over NFC (SnapIdentity.onNew). */
     static void sendAnnounce(String uuid) {
         HOLDS.execute(() -> {
@@ -157,7 +228,14 @@ final class NameDropControl {
     static synchronized void engage(Context ctx, Listener l) {
         if (proc != null) return;
         // The card half: the arm that completed every Pixel exchange so far.
-        EcpEmitter.setCycle(500, 2000);
+        // Until the hook is decided (~1.4 s with Frida), run the hooked cycle with NO default-frame
+        // window: an iPhone that hears the Pixel's default 6A01CF0000 first treats us as a tag and
+        // keeps that verdict for the whole field (2026-11-29 19:02:40: heard 0.35 s before the hook
+        // went live; it spoiled that tap and the next). Unhooked, the card cannot answer while
+        // reader mode is up, but nothing could answer in that window anyway.
+        hookPending = true;
+        loadHookedCycle(ctx);
+        EcpEmitter.setCycle(hookedOnMs, hookedOffMs);
         EcpEmitter.setNamedropPerAirdrop(ND_PER_AD);
         EcpEmitter.setRotatePayload(true);
         EcpEmitter.setArm(EcpEmitter.Arm.CYCLE);
@@ -166,6 +244,7 @@ final class NameDropControl {
 
         String apk = ctx.getApplicationInfo().sourceDir;
         File received = new File(ctx.getFilesDir(), "received");
+        Context app = ctx.getApplicationContext();
         received.mkdirs();
         state = "STARTING";
         try {
@@ -185,6 +264,8 @@ final class NameDropControl {
         // nothing until the first handshake hands one out.
         SnapIdentity.onNew = NameDropControl::sendAnnounce;
         SnapIdentity.rotate = true;
+        // Files queued before Start (or across an engine restart): the new engine starts empty.
+        OutgoingFiles.pushAll();
         Process p = proc;
         Probe.line("NAMEDROP engage: card armed (CYCLE 500/2000, answer_ndef=false), engine starting");
         Thread reader = new Thread(() -> {
@@ -205,6 +286,13 @@ final class NameDropControl {
                     String detail = sp < 0 ? "" : rest.substring(sp + 1);
                     if (tag.equals("RECEIVED")) {
                         detail = saveCard(received, detail);
+                    } else if (tag.equals("FILE")) {
+                        try {
+                            detail = importFile(app, detail);
+                        } catch (Exception e) {
+                            tag = "FILE_ERROR";
+                            detail = e.toString();
+                        }
                     }
                     post(l, tag, detail);
                 }
@@ -259,6 +347,52 @@ final class NameDropControl {
         Probe.line("NAMEDROP disengage: card OFF, engine stopping");
     }
 
+    /**
+     * FILE <b64 name> <b64 root path> <size>: copy a file the engine received over AirDrop out of its
+     * root-only folder (su cat) into the public Download/AirDrop via MediaStore, so the Files app and
+     * any viewer can open it. Needs no storage permission (an app may add to Downloads). Returns
+     * "uri\tmime\tname\tbytes" for the UI.
+     */
+    private static String importFile(Context ctx, String detail) throws Exception {
+        String[] f = detail.split(" ");
+        Base64.Decoder d = Base64.getDecoder();
+        String name = new String(d.decode(f[0]), StandardCharsets.UTF_8);
+        String path = new String(d.decode(f[1]), StandardCharsets.UTF_8);
+        String safe = new File(name).getName().replaceAll("[\\x00-\\x1f/\\\\]", "_").trim();
+        if (safe.isEmpty() || safe.startsWith(".")) safe = "airdrop-" + System.currentTimeMillis() / 1000 + safe;
+        int dot = safe.lastIndexOf('.');
+        String mime = dot < 0 ? null : android.webkit.MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(safe.substring(dot + 1).toLowerCase(java.util.Locale.ROOT));
+        if (mime == null) mime = "application/octet-stream";
+
+        android.content.ContentResolver cr = ctx.getContentResolver();
+        android.content.ContentValues v = new android.content.ContentValues();
+        v.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, safe);
+        v.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime);
+        v.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                android.os.Environment.DIRECTORY_DOWNLOADS + "/AirDrop");
+        v.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
+        android.net.Uri uri = cr.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+        if (uri == null) throw new IllegalStateException("MediaStore refused " + safe);
+        long n;
+        try {
+            Process p = new ProcessBuilder("su", "-c", "cat '" + path.replace("'", "'\\''") + "'").start();
+            try (java.io.InputStream in = p.getInputStream(); OutputStream o = cr.openOutputStream(uri)) {
+                n = in.transferTo(o);
+            }
+            int code = p.waitFor();
+            if (code != 0) throw new IllegalStateException("su cat exited " + code + " for " + path);
+        } catch (Exception e) {
+            cr.delete(uri, null, null);
+            throw e;
+        }
+        v.clear();
+        v.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
+        cr.update(uri, v, null, null);
+        Log.i(TAG, "AirDrop file " + safe + " (" + n + " B, " + mime + ") -> Download/AirDrop " + uri);
+        return uri + "\t" + mime + "\t" + safe + "\t" + n;
+    }
+
     /** RECEIVED <b64 name> <b64 vcf> -> save the vCard, return a human detail line. */
     private static String saveCard(File dir, String detail) {
         try {
@@ -278,6 +412,12 @@ final class NameDropControl {
         }
     }
 
+    private static void endHookPending() {
+        if (!hookPending) return;
+        hookPending = false;
+        if (!hooked) EcpEmitter.setCycle(500, 2000);
+    }
+
     private static void post(Listener l, String tag, String detail) {
         switch (tag) {
             case "READY": state = "READY"; break;
@@ -287,9 +427,11 @@ final class NameDropControl {
                 if (detail.startsWith("/Hello -> 200")) { state = "CONNECTED"; lastPeerMs = System.currentTimeMillis(); }
                 break;
             case "RECEIVED": state = "RECEIVED"; break;
+            case "SENT": state = "SENT"; OutgoingFiles.onSent(detail); break;
+            case "SEND_FAILED": OutgoingFiles.onFailed(detail); break;
             case "LINK_DOWN": state = "LINK_DOWN"; break;
-            case "ERROR": case "SU_DENIED": state = "ERROR"; break;
-            case "STOPPED": case "EXITED": state = "OFF"; hooked = false; rootEmitting = false; break;
+            case "ERROR": case "SU_DENIED": state = "ERROR"; endHookPending(); break;
+            case "STOPPED": case "EXITED": state = "OFF"; hooked = false; rootEmitting = false; endHookPending(); break;
             case "EMITTER":
                 if (detail.startsWith("started")) {
                     rootEmitting = true;
@@ -306,12 +448,23 @@ final class NameDropControl {
                     // longer buys card time; shorten it for more bursts per minute.
                     // Not TakeConfig.save()d: a relaunch must come back on the unhooked timing.
                     hooked = true;
-                    EcpEmitter.setCycle(HOOKED_ON_MS, HOOKED_OFF_MS);
+                    hookPending = false;
+                    hookKnowsGap = true;   // the Frida hook handles the listen-only gap marker
+                    EcpEmitter.setCycle(hookedOnMs, hookedOffMs);
                     EcpEmitter.setNamedropPerAirdrop(ND_PER_AD);
+                } else if (detail.startsWith("failed") || detail.startsWith("unavailable")) {
+                    // No hook this run: back to the unhooked toggle, whose OFF phase is the card.
+                    endHookPending();
                 }
+                break;
+            case "HOOK_STUCK":
+                // A leftover Frida agent: this inject cannot succeed, so stop waiting for it now
+                // rather than at the 15 s timeout. The Engine's "HOOK failed" follows.
+                endHookPending();
                 break;
             case "HOOK_LOST":
                 hooked = false;
+                hookKnowsGap = false;
                 EcpEmitter.setCycle(500, 2000);
                 EcpEmitter.setNamedropPerAirdrop(ND_PER_AD);
                 break;

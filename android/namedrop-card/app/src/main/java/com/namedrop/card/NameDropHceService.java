@@ -193,7 +193,15 @@ public class NameDropHceService extends HostApduService {
     public byte[] processCommandApdu(byte[] apdu, Bundle extras) {
         // A read is now in flight: hold the served record steady until
         // onDeactivated, whatever a mode broadcast asks for meanwhile.
-        if (!inSession) NameDropControl.sendHold(SESSION_HOLD_MS);   // root emitter: no re-arm mid-ISO-DEP
+        if (!inSession) {
+            NameDropControl.sendHold(SESSION_HOLD_MS);   // root emitter: no re-arm mid-ISO-DEP
+            activationAt = android.os.SystemClock.uptimeMillis();
+            activations++;
+            // Tell the UI now rather than at its next 150 ms poll: the iPhone is already glowing.
+            // A Handler post is a queue insert, no IO, so it fits processCommandApdu()'s budget.
+            Runnable l = activationListener;
+            if (l != null) MAIN.post(l);
+        }
         inSession = true;
         flushPolling();
         String hex = Probe.hex(apdu);
@@ -388,6 +396,62 @@ public class NameDropHceService extends HostApduService {
     private static volatile boolean inSession = false;
 
     /**
+     * Card activations seen so far (one per first APDU). The UI polls every 150 ms and a tag read
+     * lasts ~70 ms, so it reads this counter rather than isInSession() to see every bump attempt.
+     */
+    private static volatile long activations = 0;
+
+    public static long activationCount() {
+        return activations;
+    }
+
+    /** SystemClock.uptimeMillis() of the latest activation's first APDU. */
+    private static volatile long activationAt = 0;
+
+    public static long lastActivationAt() {
+        return activationAt;
+    }
+
+    /**
+     * SNAP redirects (6A88), either role: the handshake's midpoint. The resume follows ~0.9-1.2 s
+     * later in both roles (2026-11-29), so the UI aims the glow's climb at it from here.
+     */
+    private static volatile long redirects = 0, redirectAt = 0;
+
+    public static long redirectCount() {
+        return redirects;
+    }
+
+    public static long lastRedirectAt() {
+        return redirectAt;
+    }
+
+    static void noteRedirect() {
+        redirectAt = android.os.SystemClock.uptimeMillis();
+        redirects++;
+        Runnable l = activationListener;
+        if (l != null) MAIN.post(l);
+    }
+
+    /** SNAP handshakes completed (card resume, or our reader's RESUMED). The UI pops on a change. */
+    private static volatile long handshakes = 0;
+
+    public static long handshakeCount() {
+        return handshakes;
+    }
+
+    /** The SNAP handshake just completed, in either role: tell the UI now, so the pop is not late. */
+    static void noteHandshake() {
+        handshakes++;
+        Runnable l = activationListener;
+        if (l != null) MAIN.post(l);
+    }
+
+    /** Run on the main thread at every new activation and handshake (the UI's triggers); null = none. */
+    public static volatile Runnable activationListener;
+    private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
+
+    /**
      * Is an ISO-DEP transaction in flight right now?
      *
      * Read by MainActivity's duty cycle so the emit ON phase cannot raise our own reader
@@ -413,7 +477,10 @@ public class NameDropHceService extends HostApduService {
     private static volatile long readerHoldUntil = 0;
 
     static void holdForReader(long ms) {
+        boolean starting = ms > 0 && !isReaderSnap();
         readerHoldUntil = ms <= 0 ? 0 : System.currentTimeMillis() + ms;
+        Runnable l = activationListener;
+        if (starting && l != null) MAIN.post(l);   // our reader caught an iPhone: start the glow now
     }
 
     static boolean isReaderSnap() {
@@ -461,6 +528,8 @@ public class NameDropHceService extends HostApduService {
     static final long STALL_MS = 6000;
     private static final android.os.Handler STALL_CHECK = new android.os.Handler(android.os.Looper.getMainLooper());
     private static volatile long resumeHoldUntil = 0;
+    /** The listener UUID the iPhone pushed in activation 1 (the applet resets between activations). */
+    private static volatile String lastCardPeerUuid;
 
     private static void noteSnapPhase(byte[] apdu, byte[] resp) {
         if (isBoopSelect(apdu)) snapActivation = true;
@@ -468,10 +537,16 @@ public class NameDropHceService extends HostApduService {
                 && resp[resp.length - 1] == (byte) 0x88) {
             resumeHoldUntil = System.currentTimeMillis() + RESUME_HOLD_MS;
             NameDropControl.sendHold(RESUME_HOLD_MS);
+            noteRedirect();
             Probe.line("SNAP resume hold ON (" + RESUME_HOLD_MS + " ms) - cycle re-arms paused until the re-select");
         } else if (apdu != null && apdu.length >= 4 && apdu[0] == 0x00 && apdu[1] == (byte) 0xCA
                 && apdu[2] == 0x01 && apdu[3] == 0x04) {
             resumeHoldUntil = 0;   // inSession covers the rest of this activation
+            noteHandshake();
+            // A file is queued: we offered the share-sheet label, so we are the SENDER and the iPhone
+            // should be the one listening. Look for its listener (the engine also keeps serving ours, in
+            // case it connects to us instead).
+            if (OutgoingFiles.hasQueued()) NameDropControl.sendConnect(lastCardPeerUuid);
             // The NFC half is done; the iPhone should open QUIC within ~1–2 s. If it does not,
             // say so loudly, so a "Waiting…" on the iPhone can be matched to the ring capture.
             final long resumedAt = System.currentTimeMillis();
@@ -690,6 +765,7 @@ public class NameDropHceService extends HostApduService {
                 } else if (r.serverInfoPush) {
                     say("    *** [SNAP] " + r.label + " ***");
                     say("    [SNAP] peer bonjourListenerUUID = " + snap.getPeerUuid());
+                    lastCardPeerUuid = snap.getPeerUuid();
                 } else {
                     say("    [SNAP] " + r.label);
                 }

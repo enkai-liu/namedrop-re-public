@@ -4,7 +4,7 @@
 #   sudo scripts/iphone-log-collect.sh [minutes]     (default 10)
 # Writes captures/iphone-<stamp>.logarchive (gitignored) and hands it back to the invoking user,
 # so it can be read without root:
-#   log show --archive <it> --predicate 'process IN {"nfcd","sharingd"}' --info --debug
+#   /usr/bin/log show --archive <it> --predicate 'process IN {"nfcd","sharingd"}' --info --debug
 set -eu
 MIN=${1:-10}
 UDID=$(xcrun devicectl list devices 2>/dev/null | awk '/iPhone/ && /available/ {for(i=1;i<=NF;i++) if ($i ~ /^[0-9A-F]{8}-[0-9A-F]{16}$/) print $i; exit}')

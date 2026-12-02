@@ -54,7 +54,7 @@ import tech.kwik.flupke.server.HttpServerResponse;
  * and the rest of the stack (MoseyStart, MdnsAnnounce) is root too.
  */
 public final class NameDropReceiver {
-    static volatile String computerName = "Pixel";
+    public static volatile String computerName = "Pixel";
     static final String COMPUTER_MODEL = "OpenDrop";
     static final int DEVICE_SUPPORT_FLAGS = 0x1B3FB;
     /** Fallback only: the fixed close delay, used when AckWatch cannot read Kwik's state. */
@@ -375,6 +375,12 @@ public final class NameDropReceiver {
                         .maxIdleTimeoutInSeconds(30)
                         .maxOpenPeerInitiatedBidirectionalStreams(50)
                         .maxOpenPeerInitiatedUnidirectionalStreams(10)
+                        // AirDrop /Upload over h3: with Kwik's default windows a real iPhone sending a
+                        // 3.7 MB photo was flow-control blocked the whole way (11,450 DATA_BLOCKED /
+                        // STREAM_DATA_BLOCKED frames, ~15 s; 2026-11-29). Flupke buffers the body in memory
+                        // anyway, so let the sender run ahead. NameDrop's few-KB exchange is unaffected.
+                        .maxConnectionBufferSize(16L << 20)
+                        .maxBidirectionalStreamBufferSize(8L << 20)
                         .build())
                 .withLogger(klog)
                 .build();

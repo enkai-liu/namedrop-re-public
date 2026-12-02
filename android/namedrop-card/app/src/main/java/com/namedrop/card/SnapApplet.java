@@ -60,6 +60,24 @@ public final class SnapApplet {
 
     /** Longest service label we will echo. The firmware's peer_label[] is 64 B. */
     private static final int MAX_LABEL = 64;
+
+    /**
+     * When non-null, answer with THIS key-1 label instead of echoing the reader's (2026-11-29). Set by
+     * OutgoingFiles to the share-sheet label while a file is queued, so an iPhone that reads us as a
+     * card during a send is offered the share-sheet flow. Null (the default) keeps the echo and the
+     * replay tests byte-identical. Untested against an iPhone: if the iPhone refuses the mismatch,
+     * turn it off (adb `--es mode card_offers_files --ez on false`) and rely on the reader path.
+     */
+    public static volatile byte[] offerLabel = null;
+
+    /**
+     * While a file is queued to SEND (2026-11-29): refuse (6A82) a reader's ServerInfo push that carries
+     * the NameDrop label, so the bump cannot turn into a contact exchange. Measured 21:12: an iPhone that
+     * pushed `com.apple.boop.SNAP` ignored our share-sheet answer and ran NameDrop anyway, cards swapped
+     * (evidence take pixel-airdrop-file-SEND-20261129). A share-sheet push is still answered: that is the
+     * flavour that delivered our file at 21:10. Off by default (the replay tests).
+     */
+    public static volatile boolean refuseNameDrop = false;
     /** Where key 2 (the listener UUID) sits inside SnapBlobs.SI_TAIL. */
     private static final int TAIL_UUID_OFF = SnapIdentity.offsetIn(SnapBlobs.SI_TAIL);
 
@@ -164,6 +182,11 @@ public final class SnapApplet {
         if (ins == 0xCA && p1 == 0x01 && p2 == 0x03) {
             byte[] body = slice(apdu, 5, lc);
             if (lc >= SERVERINFO_MIN_LC) {
+                if (refuseNameDrop && isNameDropLabel(body)) {
+                    return new Result(SW_FILE_NOT_FOUND.clone(),
+                            "iOS pushed a NameDrop ServerInfo (" + lc + " B) while a file is queued -> REFUSED 6A82"
+                                    + " (no contact exchange; our reader pushes share-sheet instead)");
+                }
                 scrapeServerInfo(body);
                 byte[] si = spliceServerInfo(body);
                 return new Result(cat(si, SW_OK),
@@ -190,6 +213,15 @@ public final class SnapApplet {
                     String.format("unexpected GET DATA P1=%02X P2=%02X Lc=%d", p1, p2, lc));
         }
         return null;
+    }
+
+    /** Key 1 of a reader's ServerInfo is `com.apple.boop.SNAP` (A4 00 63 312E31 01 73 <19 B>). */
+    private static final byte[] LABEL_NAMEDROP = {0x73, 'c', 'o', 'm', '.', 'a', 'p', 'p', 'l', 'e', '.',
+            'b', 'o', 'o', 'p', '.', 'S', 'N', 'A', 'P'};
+
+    private static boolean isNameDropLabel(byte[] body) {
+        byte[] nd = LABEL_NAMEDROP;
+        return startsWith(body, 0, SnapBlobs.SI_HEAD) && startsWith(body, SnapBlobs.SI_HEAD.length, nd);
     }
 
     // ---- the two pieces of real work ------------------------------------------------
@@ -246,7 +278,11 @@ public final class SnapApplet {
             }
         }
 
-        if (label == null) {
+        byte[] forced = offerLabel;
+        if (forced != null) {
+            peerLabel = label == null ? null : asciiOf(label);
+            label = forced;
+        } else if (label == null) {
             // Unparseable, or no reader ServerInfo at all -> our own baked-in label.
             label = slice(SnapBlobs.SERVERINFO, hl,
                     SnapBlobs.SERVERINFO.length - hl - SnapBlobs.SI_TAIL.length);

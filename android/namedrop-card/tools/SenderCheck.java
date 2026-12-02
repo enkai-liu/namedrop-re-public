@@ -36,7 +36,7 @@ public final class SenderCheck {
         check(MdnsPeerWatch.parse(pkt, pkt.length, "7e671536-d5a0-45d2-82f5-18cf822af8de") == 59169,
                 "SRV port of 7e671536-…._asquic._udp = 59169 (sharingd's listener)");
         check(MdnsPeerWatch.parse(pkt, pkt.length, "7E671536-D5A0-45D2-82F5-18CF822AF8DE") == 59169, "case-insensitive");
-        check(MdnsPeerWatch.parse(pkt, pkt.length, "5d1c2a7e-93b0-4c6e-8f21-3a9e4b70c6d2") == -1, "another UUID -> -1");
+        check(MdnsPeerWatch.parse(pkt, pkt.length, "00000000-0000-4000-8000-000000000001") == -1, "another UUID -> -1");
         check(MdnsPeerWatch.parse(pkt, 40, "7e671536-d5a0-45d2-82f5-18cf822af8de") == -1, "truncated -> -1, no throw");
 
         System.out.println("Sender -> our receiver over " + host + ":");
@@ -74,6 +74,75 @@ public final class SenderCheck {
             check(s.contains("7E671536-D5A0-45D2-82F5-18CF822AF8DE") && s.contains("exchange") && s.contains("vcf"),
                     "/Ask carries SenderID = peer UUID (upper) and TransferType exchange/vcf");
         }
+
+        System.out.println("File send (NFC-initiated AirDrop, Pixel -> iPhone) -> our receiver:");
+        java.util.Random rnd = new java.util.Random(7);
+        File src = Files.createTempDirectory("sendsrc").toFile();
+        File note = new File(src, "hello.txt");
+        Files.write(note.toPath(), "Hello from the Pixel\n".getBytes("UTF-8"));
+        File noise = new File(src, "noise.bin");          // incompressible: STORED dvzip blocks
+        byte[] nb = new byte[400_000];
+        rnd.nextBytes(nb);
+        Files.write(noise.toPath(), nb);
+        File text = new File(src, "lorem.txt");           // compressible, spans several 128 KiB blocks
+        StringBuilder sb = new StringBuilder();
+        while (sb.length() < 300_000) sb.append("NameDrop the other way round. ").append(sb.length()).append('\n');
+        Files.write(text.toPath(), sb.toString().getBytes("UTF-8"));
+        java.util.List<AirDropSend.Item> items = java.util.List.of(
+                new AirDropSend.Item(note.getPath(), "hello.txt", null),
+                new AirDropSend.Item(noise.getPath(), "noise.bin", null),
+                new AirDropSend.Item(text.getPath(), "lorem.txt", "public.plain-text"));
+        check(items.get(0).uti.equals("public.plain-text") && items.get(1).uti.equals("public.data"), "UTIs from names");
+
+        java.io.ByteArrayOutputStream dv = new java.io.ByteArrayOutputStream();
+        AirDropSend.writeDvzip(items, dv);
+        byte[] dvb = dv.toByteArray();
+        int stored = 0, zlib = 0;
+        for (int p = 0; p + 4 <= dvb.length; ) {
+            long len = ((dvb[p] & 0xFFL) << 24) | ((dvb[p + 1] & 0xFFL) << 16) | ((dvb[p + 2] & 0xFFL) << 8) | (dvb[p + 3] & 0xFFL);
+            if ((len & 0x80000000L) != 0) { stored++; len &= 0x7fffffffL; } else zlib++;
+            p += 4 + (int) len;
+        }
+        check(stored >= 2 && zlib >= 2, "dvzip mixes STORED (" + stored + ") and zlib (" + zlib + ") blocks");
+        byte[] cpio = AirDropFiles.dvzipToCpio(dvb);
+        check(cpio.length % 512 == 0, "cpio padded to 512 B (" + cpio.length + ")");
+        check(new String(cpio, 0, 76, "US-ASCII").startsWith("070707000000000000040700"), "first entry is '.' 040700, as the iPhone's");
+
+        AtomicReference<java.util.List<AirDropFiles.Entry>> gotFiles = new AtomicReference<>();
+        AtomicReference<File> gotDir = new AtomicReference<>();
+        NameDropReceiver.onFilesReceived = (d, l) -> { gotDir.set(d); gotFiles.set(l); };
+        File tmp = Files.createTempDirectory("sendtmp").toFile();
+        NameDropSender.Outcome fo = NameDropSender.runFiles(InetAddress.getByName(host), port,
+                "7e671536-d5a0-45d2-82f5-18cf822af8de", ks, pw, items, "Pixel", tmp, s -> System.out.println("      " + s));
+        System.out.println("      outcome: " + fo);
+        check(fo.hello == 200 && fo.ask == 200 && fo.upload == 200 && fo.ok(), "/Hello /Ask /Upload all 200");
+        Thread.sleep(300);
+        check(gotFiles.get() != null && gotFiles.get().size() == 3, "receiver decoded 3 files (sidecars dropped)");
+        if (gotDir.get() != null) {
+            check(Arrays.equals(Files.readAllBytes(new File(gotDir.get(), "hello.txt").toPath()), Files.readAllBytes(note.toPath()))
+                    && Arrays.equals(Files.readAllBytes(new File(gotDir.get(), "noise.bin").toPath()), nb)
+                    && Arrays.equals(Files.readAllBytes(new File(gotDir.get(), "lorem.txt").toPath()), Files.readAllBytes(text.toPath())),
+                    "all three byte-identical after the round trip");
+        }
+        File[] fasks = out.listFiles((d, n) -> n.endsWith("-h3-ask.body.raw"));
+        check(fasks != null && fasks.length >= 1, "receiver saved the file /Ask");
+        if (fasks != null && fasks.length >= 1) {
+            Arrays.sort(fasks);
+            com.dd.plist.NSDictionary fa = null;
+            for (File f : fasks) {
+                com.dd.plist.NSDictionary d = (com.dd.plist.NSDictionary) com.dd.plist.BinaryPropertyListParser.parse(Files.readAllBytes(f.toPath()));
+                if (d.containsKey("Files") && ((com.dd.plist.NSArray) d.get("Files")).count() == 3) fa = d;
+            }
+            check(fa != null && ((com.dd.plist.NSDictionary) fa.get("TransferType")).containsKey("files"), "/Ask TransferType = files");
+            if (fa != null) {
+                com.dd.plist.NSDictionary f1 = (com.dd.plist.NSDictionary) ((com.dd.plist.NSArray) fa.get("Files")).objectAtIndex(1);
+                check("noise.bin".equals(f1.get("FileName").toJavaObject()) && "./noise.bin".equals(f1.get("FileBomPath").toJavaObject())
+                        && ((Number) f1.get("FileSize").toJavaObject()).longValue() == 400_000L
+                        && Boolean.FALSE.equals(f1.get("ShouldConvertMediaFormats").toJavaObject()),
+                        "Files[] entries shaped like the iPhone's (name, ./bom path, size, no conversion)");
+            }
+        }
+        check(tmp.listFiles().length == 0, "the encoded body is deleted afterwards");
         srv.close();
         System.out.println(pass + "/" + (pass + fail) + " checks passed");
         System.exit(fail == 0 ? 0 : 1);

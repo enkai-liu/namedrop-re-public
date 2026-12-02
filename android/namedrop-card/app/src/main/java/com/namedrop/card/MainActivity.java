@@ -198,6 +198,8 @@ public class MainActivity extends Activity {
             demo.attach(home);
         } else {
             home = new HomeScreen(this, homeHost);
+            final HomeScreen h = home;
+            NameDropHceService.activationListener = h::onCardActivation;
         }
         rootFrame = new FrameLayout(this);
         rootFrame.addView(home);
@@ -232,6 +234,7 @@ public class MainActivity extends Activity {
                 NameDropControl.disengage(this);
             } else {
                 NameDropControl.engage(this, engineListener);
+                restartCycleForStart();
             }
             refreshNameDrop();
         });
@@ -301,6 +304,9 @@ public class MainActivity extends Activity {
     private TextView nameDropStatus;
 
     private static final int REQ_PHOTO = 41;
+    private static final int REQ_SEND_FILE = 42;
+    /** Set by ShareActivity on the MainActivity intent: files were queued, show them. */
+    static final String EXTRA_SHOW_SEND = "com.namedrop.card.SHOW_SEND";
     private HomeScreen home;
     private ViewGroup console;
     private FrameLayout rootFrame;
@@ -314,17 +320,34 @@ public class MainActivity extends Activity {
         @Override public boolean isEngaged() { return NameDropControl.isEngaged(); }
         @Override public String engineState() { return NameDropControl.getState(); }
         @Override public boolean iPhoneInSession() { return NameDropHceService.isSnapSession(); }   // SNAP only, never a tag read
+        @Override public long cardActivations() { return NameDropHceService.activationCount(); }
+        @Override public boolean cardActive() { return NameDropHceService.isInSession(); }
+        @Override public long lastActivationAt() { return NameDropHceService.lastActivationAt(); }
+        @Override public long handshakeCount() { return NameDropHceService.handshakeCount(); }
+        @Override public long redirectCount() { return NameDropHceService.redirectCount(); }
+        @Override public long lastRedirectAt() { return NameDropHceService.lastRedirectAt(); }
         @Override public java.io.File lastCardFile() { return NameDropControl.getLastCardFile(); }
         @Override public void toggleNameDrop() {
             if (NameDropControl.isEngaged()) {
                 NameDropControl.disengage(MainActivity.this);
             } else {
                 NameDropControl.engage(MainActivity.this, engineListener);
+                restartCycleForStart();
             }
             refreshNameDrop();
         }
         @Override public void cardChanged() { NameDropControl.cardChanged(); }
         @Override public void openConsole() { showConsole(true); }
+        @Override public void pickFileToSend() {
+            try {
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("*/*")
+                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), REQ_SEND_FILE);
+            } catch (Exception e) {
+                Probe.line("file picker: " + e);
+            }
+        }
         @Override public void pickPhoto() {
             try {
                 startActivityForResult(new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"), REQ_PHOTO);
@@ -353,6 +376,30 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (req == REQ_PHOTO && res == RESULT_OK && data != null) home.onPhotoPicked(data.getData());
+        if (req == REQ_SEND_FILE && res == RESULT_OK && data != null) {
+            java.util.List<android.net.Uri> uris = new java.util.ArrayList<>();
+            if (data.getClipData() != null) {
+                for (int i = 0; i < data.getClipData().getItemCount(); i++) uris.add(data.getClipData().getItemAt(i).getUri());
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+            queueForSend(uris);
+        }
+    }
+
+    /** Copy picked files into the outgoing queue (off the main thread), then show them. */
+    private void queueForSend(java.util.List<android.net.Uri> uris) {
+        android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            for (android.net.Uri u : uris) {
+                try {
+                    OutgoingFiles.add(app, u, null);
+                } catch (Exception e) {
+                    Probe.line("SEND could not queue " + u + ": " + e);
+                }
+            }
+            runOnUiThread(() -> { if (home != null) home.showSend(); });
+        }, "send-queue").start();
     }
 
     private void refreshNameDrop() {
@@ -573,6 +620,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(android.content.Intent intent) {
         super.onNewIntent(intent);
+        if (intent.getBooleanExtra(EXTRA_SHOW_SEND, false)) {
+            if (home != null) home.showSend();
+            return;
+        }
         // A tag we swallowed rather than letting Chrome have it. Worth a line: during a CYCLE take
         // it means something readable is in the field that is NOT the phone we are testing against.
         Probe.line("TAG INTENT swallowed: " + intent.getAction()
@@ -632,12 +683,20 @@ public class MainActivity extends Activity {
                 }
                 if (EcpEmitter.cycleSkipsDefaultFrame()) {
                     // Hooked: never drop reader mode, because plain discovery airs the Pixel's
-                    // default 6A01CF0000, which the iPhone does not treat as NameDrop. Re-arm
-                    // with our next frame instead (see EcpEmitter.noDefaultFrameWhenHooked).
+                    // default 6A01CF0000, which the iPhone does not treat as NameDrop.
+                    // Preferred: a listen-only gap (no field, no frame, card on), so the iPhone's
+                    // reader can poll us (EcpEmitter.cycleListenGap). The next ON step is then a
+                    // real reconfiguration by itself (tech mask 0 -> A), so it bursts.
+                    if (EcpEmitter.cycleListenGap(MainActivity.this, nfcAdapter)) {
+                        // No burst in a gap, so no frame advance: the ON step advances it.
+                        cyclePhaseOn = false;
+                        handler.postDelayed(this, EcpEmitter.getCycleOffMs());
+                        return;
+                    }
+                    // No gap-capable hook: re-arm with our next frame (field stays up).
                     EcpEmitter.flipAltTech();
                     EcpEmitter.cycleFlipFrame();
                     EcpEmitter.apply(MainActivity.this, nfcAdapter, "cycle-rearm");
-                    if (home != null) home.onBurst();
                     cyclePhaseOn = false;
                     // Keep the short phase. Tried 500/500 (2026-11-29, run 4): the iPhone's reader then
                     // found no gap in our field to poll in (0 activations in a 5 s reader session, vs
@@ -675,12 +734,22 @@ public class MainActivity extends Activity {
                 if (EcpEmitter.cycleSkipsDefaultFrame()) EcpEmitter.flipAltTech();
                 EcpEmitter.cycleFlipFrame();
                 EcpEmitter.apply(MainActivity.this, nfcAdapter, "cycle-on");
-                if (home != null) home.onBurst();
                 cyclePhaseOn = true;
                 handler.postDelayed(this, EcpEmitter.getCycleOnMs());
             }
         }
     };
+
+    /**
+     * Start: begin the new cycle with a burst NOW. Otherwise Start can land in the old cycle's 2 s
+     * OFF phase, where reader mode is down and the default frame is on the air for up to 2 s more
+     * (2026-11-29 19:15:56: 1.3 s), exactly when the user brings the iPhone over.
+     */
+    private void restartCycleForStart() {
+        if (nfcAdapter == null || EcpEmitter.getArm() != EcpEmitter.Arm.CYCLE) return;
+        if (NameDropHceService.isInSession()) return;   // never re-arm mid-ISO-DEP
+        applyEmitter("namedrop-start");
+    }
 
     private void applyEmitter(String why) {
         // Always tear the cycle down before re-applying, or an arm change leaves an orphaned

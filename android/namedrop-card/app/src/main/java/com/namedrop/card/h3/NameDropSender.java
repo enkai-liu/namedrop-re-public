@@ -62,17 +62,23 @@ import tech.kwik.qpack.Encoder;
 public final class NameDropSender {
 
     public static final class Outcome {
-        public int hello = -1, ask = -1, exchange = -1;
+        public int hello = -1, ask = -1, exchange = -1, upload = -1;
+        /** Files mode: what was offered; null for a contact exchange. */
+        public java.util.List<AirDropSend.Item> files;
         public String peerName;
         public byte[] peerVcard;
         public String error;
 
         public boolean ok() {
-            return exchange == 200 && peerVcard != null;
+            return files != null ? upload == 200 : exchange == 200 && peerVcard != null;
         }
 
         @Override
         public String toString() {
+            if (files != null) {
+                return "hello=" + hello + " ask=" + ask + " upload=" + upload + " files=" + files
+                        + (error != null ? " error=" + error : "");
+            }
             return "hello=" + hello + " ask=" + ask + " exchange=" + exchange
                     + (peerVcard != null ? " card=" + peerName + " (" + peerVcard.length + " B)" : "")
                     + (error != null ? " error=" + error : "");
@@ -160,6 +166,83 @@ public final class NameDropSender {
             return o;
         } finally {
             if (c != null) c.close();
+        }
+    }
+
+    /**
+     * NFC-initiated AirDrop as the SENDER (2026-11-29): /Hello, then /Ask offering `items`, then
+     * /Upload of their dvzip. The mirror of what a real iPhone ran at our receiver
+     * (evidence take pixel-airdrop-file-receive-20261129, bodies in airdrop-send-bodies-ios/). The
+     * receiving iPhone decides at /Ask (iOS may show Accept/Decline, or take it straight in), so /Ask
+     * gets the long timeout. `scratch` holds the encoded body while it is sent.
+     */
+    public static Outcome runFiles(InetAddress peer, int port, String peerUuid, KeyStore ks, char[] pw,
+                                   java.util.List<AirDropSend.Item> items, String computerName, java.io.File scratch,
+                                   Consumer<String> log) {
+        Outcome o = new Outcome();
+        o.files = items;
+        String step = "client";
+        H3 c = null;
+        java.io.File body = null;
+        try {
+            step = "encode";
+            body = java.io.File.createTempFile("upload-", ".dvzip", scratch);
+            long t0 = System.nanoTime();
+            AirDropSend.writeDvzip(items, body);
+            long total = AirDropSend.totalBytes(items);
+            log.accept("SEND encoded " + items.size() + " file(s), " + total + " B -> dvzip " + body.length()
+                    + " B in " + (System.nanoTime() - t0) / 1_000_000 + " ms");
+
+            step = "client";
+            c = new H3(peer, port, ks, pw);
+            String tid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+            NSDictionary tidDict = new NSDictionary();
+            tidDict.put("id", tid);
+            log.accept("SEND connecting to " + c.authority + " (peer listener " + peerUuid + "), TransferID " + tid
+                    + ", files " + items);
+            NSDictionary hello = new NSDictionary();
+            hello.put("id", tidDict);
+            hello.put("featureFlags", 3);
+            NSDictionary unknown = new NSDictionary();
+            unknown.put("unknown", new NSDictionary());
+            hello.put("contextType", unknown);
+            step = "QUIC connect";
+            c.connect();
+            log.accept("SEND QUIC + TLS up (client cert = SNAP key 1)");
+            step = "/Hello";
+            Resp r = c.post("/Hello", hello, 15_000);
+            o.hello = r.status;
+            log.accept("SEND /Hello -> " + o.hello + " (" + r.body.length + " B) " + summary(r.body));
+            if (o.hello != 200) return o;
+
+            step = "/Ask";
+            NSDictionary ask = AirDropSend.ask(tid, peerUuid.toUpperCase(Locale.ROOT), computerName, items);
+            log.accept("SEND /Ask offering " + items.size() + " file(s), waiting for the iPhone to accept");
+            r = c.post("/Ask", ask, askTimeoutMs);
+            o.ask = r.status;
+            log.accept("SEND /Ask -> " + o.ask + " (" + r.body.length + " B) " + summary(r.body));
+            if (o.ask != 200) return o;
+
+            step = "/Upload";
+            java.util.List<Map.Entry<String, String>> extra = new ArrayList<>();
+            extra.add(new AbstractMap.SimpleEntry<>("transferid", tid));
+            extra.add(new AbstractMap.SimpleEntry<>("totalbytes", String.valueOf(total)));
+            // Generous: 30 s plus 20 ms per KB (50 KB/s). The other way, an iPhone sent us 3.7 MB in 1.7 s.
+            long uploadTimeout = 30_000 + body.length() / 50;
+            long t1 = System.nanoTime();
+            r = c.postFile("/Upload", "application/x-dvzip", extra, body, uploadTimeout);
+            o.upload = r.status;
+            long ms = Math.max(1, (System.nanoTime() - t1) / 1_000_000);
+            log.accept("SEND /Upload -> " + o.upload + " (" + r.body.length + " B) after " + ms + " ms ("
+                    + (body.length() / ms) + " KB/s)");
+            return o;
+        } catch (Exception e) {
+            o.error = step + ": " + e;
+            log.accept("SEND " + step + " THREW: " + e);
+            return o;
+        } finally {
+            if (c != null) c.close();
+            if (body != null && !body.delete()) body.deleteOnExit();
         }
     }
 
@@ -286,6 +369,50 @@ public final class NameDropSender {
             Future<Resp> fut = io.submit(() -> readResponse(s.getInputStream()));
             try {
                 return fut.get(timeoutMs, TimeUnit.MILLISECONDS);
+            } catch (java.util.concurrent.TimeoutException e) {
+                fut.cancel(true);
+                throw new IOException("no response to " + path + " in " + timeoutMs + " ms");
+            }
+        }
+
+        /**
+         * POST a body streamed from a file: HEADERS, then DATA frames of up to 64 KiB, then FIN, so a
+         * large upload never sits in memory. `extra` headers are lower-case.
+         */
+        Resp postFile(String path, String contentType, List<Map.Entry<String, String>> extra, java.io.File body,
+                      long timeoutMs) throws Exception {
+            List<Map.Entry<String, String>> h = new ArrayList<>();
+            h.add(new AbstractMap.SimpleEntry<>(":method", "POST"));
+            h.add(new AbstractMap.SimpleEntry<>(":scheme", "https"));
+            h.add(new AbstractMap.SimpleEntry<>(":path", path));
+            h.add(new AbstractMap.SimpleEntry<>("content-type", contentType));
+            h.add(new AbstractMap.SimpleEntry<>("content-length", String.valueOf(body.length())));
+            h.addAll(extra);
+            java.nio.ByteBuffer hb = enc.compressHeaders(h);
+            byte[] block = java.util.Arrays.copyOf(hb.array(), hb.position());
+
+            QuicStream s = quic.createStream(true);
+            // Read the answer concurrently: a receiver may answer (e.g. 400) before the body is done.
+            Future<Resp> fut = io.submit(() -> readResponse(s.getInputStream()));
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            try (OutputStream out = s.getOutputStream(); InputStream in = new java.io.FileInputStream(body)) {
+                ByteArrayOutputStream f = new ByteArrayOutputStream();
+                frame(f, 0x01, block);
+                out.write(f.toByteArray());
+                byte[] buf = new byte[64 * 1024];
+                int k;
+                while ((k = in.read(buf)) > 0) {
+                    if (System.currentTimeMillis() > deadline) throw new IOException("upload timed out after " + timeoutMs + " ms");
+                    if (fut.isDone()) break;   // answered early: stop sending
+                    ByteArrayOutputStream d = new ByteArrayOutputStream(k + 8);
+                    putVarint(d, 0x00);
+                    putVarint(d, k);
+                    d.write(buf, 0, k);
+                    out.write(d.toByteArray());   // blocks on QUIC flow control
+                }
+            }   // close = FIN
+            try {
+                return fut.get(Math.max(1000, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
             } catch (java.util.concurrent.TimeoutException e) {
                 fut.cancel(true);
                 throw new IOException("no response to " + path + " in " + timeoutMs + " ms");

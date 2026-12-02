@@ -89,6 +89,38 @@ public class ModeReceiver extends BroadcastReceiver {
                 NameDropControl.sendConnect(uuid);
                 break;
             }
+            case "send_text": {
+                // Bench / first-take helper (2026-11-29): queue a small text file to SEND on the next bump,
+                // without the UI. `--es text "..."` (default "Hello from the Pixel"), `--es name x.txt`.
+                String text = intent.getStringExtra("text");
+                String name = intent.getStringExtra("name");
+                final String body = text == null ? "Hello from the Pixel" : text;
+                final String fn = name == null ? "pixel-note.txt" : name;
+                final Context app = context.getApplicationContext();
+                final PendingResult pr = goAsync();
+                new Thread(() -> {
+                    try {
+                        java.io.File f = new java.io.File(app.getCacheDir(), fn);
+                        try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) {
+                            o.write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        }
+                        OutgoingFiles.add(app, android.net.Uri.fromFile(f), "text/plain");
+                        f.delete();
+                    } catch (Exception e) {
+                        Probe.line("MODE send_text FAILED: " + e);
+                    } finally {
+                        pr.finish();
+                    }
+                }, "send-text").start();
+                break;
+            }
+            case "send_clear":
+                OutgoingFiles.clear(true);
+                Probe.line("MODE send_clear: outgoing queue emptied");
+                break;
+            case "card_offers_files":
+                OutgoingFiles.setCardOffers(intent.getBooleanExtra("on", true));
+                break;
             case "mint_uuid":
                 // Bench check (2026-11-29): hand out a listener UUID exactly as an NFC handshake does,
                 // so the engine's announce switch + goodbye can be watched without an iPhone.
@@ -158,6 +190,11 @@ public class ModeReceiver extends BroadcastReceiver {
                     EcpEmitter.setNamedropPerAirdrop(intent.getIntExtra("nd_per_ad", 1));
                 }
                 EcpEmitter.setArm(EcpEmitter.Arm.CYCLE);
+                break;
+            // The HOOKED NameDrop timing (on = burst, off = listen-only gap), persisted across Start.
+            // For the gap-length A/B; --ei on_ms 0 restores the default (HOOKED_ON_MS/OFF_MS, 500/300).
+            case "hooked_cycle":
+                NameDropControl.setHookedCycle(context, intent.getIntExtra("on_ms", 0), intent.getIntExtra("off_ms", 0));
                 break;
             // Emit + card together, no toggle (flags 0x1000). Needs
             // `adb shell pm grant com.namedrop.card android.permission.WRITE_SECURE_SETTINGS`.

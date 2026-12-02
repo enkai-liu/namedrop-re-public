@@ -281,6 +281,49 @@ public final class EcpEmitter {
         return true;
     }
 
+    /**
+     * The no-default cycle's OFF step as a LISTEN-ONLY GAP (2026-11-29).
+     *
+     * Re-arming our frame in the OFF step kept the default frame off the air, but it also kept our
+     * FIELD up almost continuously, and an NFC reader may not raise its own field while another is
+     * present. The iPhone's NameDrop reader session then never polled: 4/4 "Hold closer to share"
+     * sessions show the iPhone sensing our field for their whole 2.8-3.2 s (iPhone nfcd "NFCC field
+     * on/off"), and the Pixel's card saw 0 activations (captures/iphone-20261129-192004).
+     *
+     * ⛔ NOT via reader-mode flags 0x1000: NfcService then adds us to mPollingDisableDeathRecipients
+     * and forces polling off for every later reader mode ("active polling is forced to disable now",
+     * 0 "enable polling" in 5 s) until a flags-0 call, which airs the default frame (dexdump of
+     * NfcNciApexGoogle@372038780, measured 19:23). Instead we send an ordinary tech-A reader mode
+     * carrying the GAP annotation, and the hook (nfc-coexist-hook.js, GAP_HEX) turns exactly that
+     * into native discovery with polling OFF and HCE listening ON. Only with the hook live: unhooked,
+     * the marker would be polled onto the air, so then we re-arm our frame.
+     */
+    static volatile boolean listenGapWhenHooked = true;
+    static final String GAP_ANNOTATION_HEX = "4e4447415000";   // "NDGAP\0"; keep in step with the hook
+    private static int listenGapNoted = -1;
+
+    /** Returns false (did nothing) when the gap cannot be used, so the caller re-arms instead. */
+    public static boolean cycleListenGap(Activity activity, NfcAdapter adapter) {
+        boolean ok = listenGapWhenHooked && NameDropControl.isHooked() && NameDropControl.hookKnowsGap();
+        int st = ok ? 1 : 0;
+        if (st != listenGapNoted) {
+            listenGapNoted = st;
+            Probe.line(ok ? "EMIT cycle: OFF step is a LISTEN-ONLY gap (hook: polling off, card on, no frame)"
+                          : "EMIT cycle: OFF step re-arms our frame (no gap-capable hook yet)");
+        }
+        if (!ok || rootOwns() || adapter == null) return false;
+        flipAltTech();   // differ from the ON step, or NfcService skips the reconfiguration as equal
+        Bundle extras = new Bundle();
+        extras.putByteArray(EXTRA_ANNOTATION, hexToBytes(GAP_ANNOTATION_HEX));
+        try {
+            adapter.enableReaderMode(activity, TAG_CALLBACK, flagsFor(Arm.CYCLE), extras);
+            return true;
+        } catch (Exception e) {
+            Probe.line("EMIT cycle listen gap THREW: " + e);
+            return false;
+        }
+    }
+
     public static void cycleOff(Activity activity, NfcAdapter adapter) {
         if (rootOwns()) return;
         if (adapter == null) {
@@ -357,6 +400,31 @@ public final class EcpEmitter {
     private static final String PAYLOAD_SENTINEL_PREFIX = "c0ff";
     private static final String NAMEDROP_HEADER = "6a02890500010001";
 
+    /**
+     * 🔑 THE 6 PAYLOAD BYTES PICK THE iPHONE'S ROLE (2026-11-29, from the iPhone's rapportd log). They are a
+     * Connection Handover auto-negotiation random: rapportd compares its own `CHLocalRandom` with ours
+     * (`CHRemoteRandom`) as a plain unsigned 6-byte number. Ours HIGHER -> "auto-negotiation receiver
+     * detected" -> the iPhone starts its READER. Ours LOWER -> "auto-negotiation initiator detected" -> the
+     * iPhone stays a CARD and waits for our reader. 35/35 fields, 15 iPhone randoms; the NFC Forum LSB
+     * tie-break, little-endian and signed-byte readings all contradict the data
+     * (evidence take pixel-airdrop-file-SEND-20261129iphone-role-rule.txt). With `c0ff` the iPhone was the
+     * reader ~75% of the time, so a send (which needs OUR reader) only ran by luck.
+     *
+     *   `c0ff` NameDrop (default; both roles happen)
+     *   `00ff` a file is queued to SEND: ours lower -> the iPhone waits as a card -> our reader pushes share-sheet
+     *
+     * Set by OutgoingFiles.apply. Untested below `c0`: every payload aired before 2026-11-30 started `c0ff`.
+     * ⚠️ PM3 scoring that anchors on `…0001c0ff` misses `00ff` frames.
+     */
+    private static volatile String payloadPrefix = PAYLOAD_SENTINEL_PREFIX;
+
+    public static void setPayloadPrefix(String prefix) {
+        if (prefix.equals(payloadPrefix)) return;
+        payloadPrefix = prefix;
+        Probe.line("EMIT payload prefix -> " + prefix + ("00ff".equals(prefix)
+                ? " (sending: the iPhone should wait as a card, our reader runs SNAP)" : " (NameDrop default)"));
+    }
+
     public static void setRotatePayload(boolean on) {
         rotatePayload = on;
         Probe.line("EMIT rotatePayload -> " + on
@@ -367,12 +435,12 @@ public final class EcpEmitter {
         return rotatePayload;
     }
 
-    /** A fresh NameDrop frame: fixed header + `c0ff` sentinel + 4 random bytes. */
+    /** A fresh NameDrop frame: fixed header + the role prefix (`c0ff` by default) + 4 random bytes. */
     private static String nextNamedropHex() {
         if (!rotatePayload) {
             return frameHex;
         }
-        StringBuilder sb = new StringBuilder(NAMEDROP_HEADER).append(PAYLOAD_SENTINEL_PREFIX);
+        StringBuilder sb = new StringBuilder(NAMEDROP_HEADER).append(payloadPrefix);
         for (int i = 0; i < 4; i++) {
             sb.append(String.format("%02x", RNG.nextInt(256)));
         }
@@ -429,10 +497,12 @@ public final class EcpEmitter {
 
     /** True when the CYCLE OFF step should be a re-arm rather than disableReaderMode. */
     public static boolean cycleSkipsDefaultFrame() {
-        boolean on = noDefaultFrameWhenHooked && NameDropControl.isHooked();
+        // Also while the hook is still coming up after Start (NameDropControl.isHookPending).
+        boolean on = noDefaultFrameWhenHooked && (NameDropControl.isHooked() || NameDropControl.isHookPending());
         if (on != noDefaultNoted) {
             noDefaultNoted = on;
-            Probe.line(on ? "EMIT cycle: NO default-frame window (hooked) - OFF step re-arms, tech mask A <-> A+V"
+            Probe.line(on ? "EMIT cycle: NO default-frame window (" + (NameDropControl.isHooked() ? "hooked" : "hook pending")
+                          + ") - OFF step re-arms, tech mask A <-> A+V"
                           : "EMIT cycle: OFF step drops reader mode again (unhooked)");
         }
         if (!on) altTech = false;
@@ -625,6 +695,7 @@ public final class EcpEmitter {
             // and restarts polling; its debounce is per UID and the iPhone's UID is fresh each time.
             // Hold the cycle re-arms off until the resume, so none can tear activation 2 down.
             NameDropHceService.holdForReader(SnapReader.RESUME_WINDOW_MS);
+            NameDropHceService.noteRedirect();
             boolean ok = false;
             try {
                 NfcAdapter n = lastAdapter;
@@ -640,6 +711,7 @@ public final class EcpEmitter {
             for (String s : res.log) Probe.line(s);
             Probe.line("READER outcome " + res.outcome + " in " + (System.nanoTime() - t0) / 1_000_000 + " ms");
             if (res.outcome == SnapReader.Outcome.RESUMED) {
+                NameDropHceService.noteHandshake();
                 // The iPhone is the card: it now LISTENS (sharingd "Starting AirDrop Near Field Server")
                 // and announces its listener on mosey0. The engine connects to it.
                 NameDropControl.sendConnect(SnapReader.getPeerUuid());

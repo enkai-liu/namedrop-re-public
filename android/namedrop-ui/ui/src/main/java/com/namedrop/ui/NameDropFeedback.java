@@ -38,9 +38,12 @@ public final class NameDropFeedback {
             Log.w(TAG, "no vibrator: " + e);
         }
         vibrator = v;
-        // A notification-class usage is still played when the host is not the foreground app,
-        // which is the case once this runs from an overlay.
-        vibAttrs = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_NOTIFICATION);
+        // HARDWARE_FEEDBACK, not NOTIFICATION: Android drops NOTIFICATION-usage vibrations while the
+        // ringer is on silent (the Pixel's usual state, 2026-11-29: no haptic at all on a bump), and
+        // HARDWARE_FEEDBACK is also on the allow-list for apps that are not in the foreground, which
+        // is the case once this runs from an overlay. Like an iPhone, the haptic now plays on silent;
+        // the sound still follows the ringer (USAGE_ASSISTANCE_SONIFICATION is muted on silent).
+        vibAttrs = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK);
         try {
             swell = track(synthSwell());
             hit = track(synthHit());

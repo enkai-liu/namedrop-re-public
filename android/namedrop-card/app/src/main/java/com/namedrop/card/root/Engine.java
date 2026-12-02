@@ -135,12 +135,31 @@ public final class Engine {
             if (uuid.equalsIgnoreCase(connecting)) return;   // one client per bump
             connecting = uuid;
         }
+        final java.util.List<com.namedrop.card.h3.AirDropSend.Item> files = new java.util.ArrayList<>(OUTGOING);
         Thread t = new Thread(() -> {
             try {
-                emit("SEND", "looking for " + uuid + "._asquic._udp on " + IFACE);
+                emit("SEND", "looking for " + uuid + "._asquic._udp on " + IFACE
+                        + (files.isEmpty() ? "" : " to send " + files.size() + " file(s)"));
                 java.net.InetSocketAddress at = com.namedrop.card.h3.MdnsPeerWatch.await(IFACE, uuid, 12000,
                         s -> emit("SEND", s.replaceFirst("^SEND ", "")));
                 if (at == null) return;
+                if (!files.isEmpty()) {
+                    // A file is queued: this bump is an AirDrop send, not a card exchange.
+                    com.namedrop.card.h3.NameDropSender.Outcome o = com.namedrop.card.h3.NameDropSender
+                            .runFiles(at.getAddress(), at.getPort(), uuid, tlsKeys, "snap".toCharArray(), files,
+                                    NameDropReceiver.computerName, new java.io.File(SEND_SCRATCH),
+                                    s -> emit("SEND", s.replaceFirst("^SEND ", "")));
+                    emit("SEND", "done: " + o);
+                    if (o.ok()) {
+                        OUTGOING.removeAll(files);
+                        emit("SENT", files.size() + " " + Base64.getEncoder().encodeToString(
+                                files.get(0).name.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                    } else {
+                        emit("SEND_FAILED", o.ask == 200 ? "upload " + o.upload
+                                : o.ask > 0 ? "declined (/Ask " + o.ask + ")" : o.error != null ? o.error : "hello " + o.hello);
+                    }
+                    return;
+                }
                 com.namedrop.card.h3.NameDropSender.Outcome o = com.namedrop.card.h3.NameDropSender
                         .runWithOurCard(at.getAddress(), at.getPort(), uuid, tlsKeys, "snap".toCharArray(),
                                 s -> emit("SEND", s.replaceFirst("^SEND ", "")));
@@ -159,6 +178,33 @@ public final class Engine {
         }, "sender");
         t.setDaemon(true);
         t.start();
+    }
+    /**
+     * Files queued to SEND over NFC-initiated AirDrop (the app's `sendfile` lines). While non-empty, a
+     * bump that ends with the iPhone listening (connect) runs /Ask + /Upload instead of /Exchange.
+     */
+    static final java.util.List<com.namedrop.card.h3.AirDropSend.Item> OUTGOING =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+    static final String SEND_SCRATCH = "/data/local/tmp/namedrop";
+
+    /** sendfile <b64 path> <b64 name> [<b64 uti>] */
+    static void queueFile(String args) {
+        try {
+            String[] f = args.split(" ");
+            Base64.Decoder d = Base64.getDecoder();
+            String path = new String(d.decode(f[0]), java.nio.charset.StandardCharsets.UTF_8);
+            String name = new String(d.decode(f[1]), java.nio.charset.StandardCharsets.UTF_8);
+            String uti = f.length > 2 ? new String(d.decode(f[2]), java.nio.charset.StandardCharsets.UTF_8) : null;
+            if (!new java.io.File(path).canRead()) {
+                emit("SEND_FAILED", "cannot read " + path);
+                return;
+            }
+            com.namedrop.card.h3.AirDropSend.Item it = new com.namedrop.card.h3.AirDropSend.Item(path, name, uti);
+            OUTGOING.add(it);
+            emit("SEND", "queued " + it + " (" + OUTGOING.size() + " in queue)");
+        } catch (Exception e) {
+            emit("SEND_FAILED", "bad sendfile line: " + e);
+        }
     }
     private static AirDropHttpsServer https;
     static final int AIRDROP_PORT = 8770;
@@ -229,7 +275,7 @@ public final class Engine {
     // Opt-in: `touch /data/local/tmp/namedrop/root-emit`. Without the file the app's Activity drives
     // the cycle as before. With it, the Engine owns reader mode (a uid-0 caller is never reset when
     // our app leaves the foreground), and the app stops touching reader mode once it reads
-    // `ENGINE EMITTER started`. Timing follows the hook: hooked 500/150 (the card answers during
+    // `ENGINE EMITTER started`. Timing follows the hook: hooked 500/300 (the card answers during
     // bursts), unhooked 500/2000 (the OFF window is the only card time) -- NameDropControl's values.
     static final String ROOT_EMIT = "/data/local/tmp/namedrop/root-emit";
     private static RootEmitter emitter;
@@ -237,7 +283,7 @@ public final class Engine {
     private static void emitterTiming() {
         RootEmitter e = emitter;
         if (e == null) return;
-        if (hookActive) e.setCycle(500, 150);
+        if (hookActive) e.setCycle(500, 300);   // = NameDropControl.HOOKED_ON_MS/OFF_MS
         else e.setCycle(500, 2000);
     }
 
@@ -280,11 +326,17 @@ public final class Engine {
             // no rebuild needed. Off = byte-for-byte the hook that ran before the guard existed.
             boolean guard = !new File(NO_GUARD).exists();
             emit("HOOK", "activation guard " + (guard ? "ON" : "OFF (" + NO_GUARD + ")"));
+            // Evidence for the stuck-agent case: a Frida agent already mapped into the NFC service
+            // before we inject. Logged only, never acted on: whether a clean detach always unmaps
+            // the agent is unverified, so this alone is not a verdict (the "cancelled" error is).
+            String agent = leftoverAgent(pid);
+            if (!agent.isEmpty()) emit("HOOK_LOG", "frida agent already mapped in nfc pid " + pid + ": " + agent);
             Process h = new ProcessBuilder(FRIDA_INJECT, "-p", pid, "-s", js.getPath(),
                     "-P", "{\"variant\":\"rm-listen\",\"guard\":" + guard + "}")
                     .redirectErrorStream(true).start();
             hook = h;
             emit("HOOK", "injecting into com.google.android.nfc pid " + pid);
+            final boolean[] stuck = {false};
             Thread rd = new Thread(() -> {
                 boolean java = false, nat = false;
                 int other = 0;
@@ -292,6 +344,15 @@ public final class Engine {
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(h.getInputStream()))) {
                     String ln;
                     while ((ln = r.readLine()) != null) {
+                        // Known trap: a frida-inject killed mid-script leaves its agent
+                        // loaded in the NFC service, and every later inject fails "Operation was
+                        // cancelled". Only a reboot clears it (never kill the NFC service: trap 3).
+                        // Say so once, instead of a bare "frida-inject exited 1".
+                        if (!hookActive && !stuck[0] && isStuckAgentError(ln)) {
+                            stuck[0] = true;
+                            emit("HOOK_STUCK", "a leftover Frida agent is blocking the hook (" + ln.trim()
+                                    + ") -- reboot the phone; unhooked timing until then");
+                        }
                         if (ln.contains("\"ev\":\"installed\"")) java = true;
                         if (ln.contains("\"installed\":true")) nat = true;
                         if (!hookActive && java && nat) {
@@ -316,7 +377,8 @@ public final class Engine {
                 try { code = h.waitFor(); } catch (InterruptedException ignored) { }
                 boolean was = hookActive;
                 hookActive = false;
-                if (!stopped) emit(was ? "HOOK_LOST" : "HOOK", (was ? "" : "failed: ") + "frida-inject exited " + code);
+                if (!stopped) emit(was ? "HOOK_LOST" : "HOOK", (was ? "" : "failed: ") + "frida-inject exited " + code
+                        + (stuck[0] ? " (stuck agent, reboot needed)" : ""));
                 if (!stopped) emitterTiming();
             }, "hook-reader");
             rd.setDaemon(true);
@@ -333,6 +395,26 @@ public final class Engine {
         } catch (Exception e) {
             emit("HOOK", "failed: " + e);
         }
+    }
+
+    /** frida-inject's error when a previous agent is still loaded in the target (case-insensitive). */
+    static boolean isStuckAgentError(String ln) {
+        return ln.toLowerCase(java.util.Locale.ROOT).contains("operation was cancelled");
+    }
+
+    /** Distinct frida-agent mappings in the process's maps, comma-joined; "" if none or unreadable. */
+    private static String leftoverAgent(String pid) {
+        java.util.TreeSet<String> hits = new java.util.TreeSet<>();
+        try (BufferedReader r = new BufferedReader(new java.io.FileReader("/proc/" + pid + "/maps"))) {
+            String ln;
+            while ((ln = r.readLine()) != null) {
+                if (!ln.contains("frida-agent")) continue;
+                int sp = ln.lastIndexOf(' ');
+                hits.add(ln.substring(sp + 1));
+            }
+        } catch (Exception ignored) {
+        }
+        return String.join(", ", hits);
     }
 
     /** Load the user's card (written by the app's editor); fall back to the built-in one. */
@@ -401,7 +483,17 @@ public final class Engine {
                             + " " + Base64.getEncoder().encodeToString(vcf));
             OUT.mkdirs();
             NameDropReceiver.onAsk = summary -> emit("ASK", summary);
-            NameDropReceiver.onFilesReceived = (dir, files) -> emit("FILES", dir + " " + files);
+            NameDropReceiver.onFilesReceived = (dir, files) -> {
+                emit("FILES", dir + " " + files);
+                // One line per file for the app, which copies it out of this root-only folder into
+                // Download/AirDrop (NameDropControl.importFile). Base64: names may hold spaces.
+                Base64.Encoder b = Base64.getEncoder();
+                for (com.namedrop.card.h3.AirDropFiles.Entry e : files) {
+                    emit("FILE", b.encodeToString(e.name.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + " "
+                            + b.encodeToString(e.file.getAbsolutePath().getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                            + " " + e.size);
+                }
+            };
             stage = "QUIC/h3 receiver";
             rx = NameDropReceiver.serve(PORT, ks, pw, SnapBlobs.LISTENER_UUID, OUT);
             emit("RECEIVER", "[::]:" + PORT + " h3");
@@ -464,6 +556,11 @@ public final class Engine {
                 if (ln.trim().equals("stop")) break;
                 if (ln.trim().equals("card")) loadCard();
                 if (ln.startsWith("connect ")) connect(ln.substring(8).trim());
+                if (ln.startsWith("sendfile ")) queueFile(ln.substring(9).trim());
+                if (ln.trim().equals("sendclear")) {
+                    OUTGOING.clear();
+                    emit("SEND", "queue cleared");
+                }
                 if (ln.startsWith("announce ")) {
                     String u = ln.substring(9).trim();
                     if (announcer != null) announcer.switchTo(u);
