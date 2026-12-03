@@ -108,13 +108,16 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
                 switch (card.mode()) {
                     case PROMPT: listener.onShare(); break;
                     case WAITING: listener.onCancel(); break;
+                    case RECEIVED: listener.onSave(); break;
                     default: listener.onDone(); break;
                 }
             }
 
             @Override
             public void onSecondary() {
-                if (listener != null) listener.onReceiveOnly();
+                if (listener == null) return;
+                if (card.mode() == ContactCardView.Mode.RECEIVED) listener.onDone();
+                else listener.onReceiveOnly();
             }
         });
         setVisibility(INVISIBLE);

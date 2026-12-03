@@ -16,6 +16,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.ContactsContract;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -162,8 +163,17 @@ public final class HomeScreen extends FrameLayout {
     }
     /** When the overlay started on a bump; 0 = not running. */
     private long iosBumpAt;
+    /**
+     * We are the sender (our reader caught the iPhone) and our /Ask or /Exchange is waiting on the
+     * iPhone, which holds the reply until its user taps Share. That can take far longer than
+     * IOS_GIVE_UP_MS (24.4 s on 2026-12-02: we showed "Sharing Cancelled", then the card landed).
+     * While it is set we wait for the engine's own outcome (NameDropSender times out at 60 s).
+     */
+    private long sendWaitingSince;
     /** No QUIC within this long after the bump: the iPhone never tapped Share (or gave up). */
     private static final long IOS_GIVE_UP_MS = 20_000;
+    /** Backstop for sendWaitingSince: NameDropSender's 60 s /Exchange timeout plus connect time. */
+    private static final long SEND_WAIT_CAP_MS = 75_000;
     private boolean awaitingCard;
     private String failWhy = "";
     private String shownTitle = "", shownSub = "";
@@ -175,6 +185,7 @@ public final class HomeScreen extends FrameLayout {
     private AvatarView editorAvatar;
     private TextView photoAction, photoRemove;
     private EditText fFirst, fLast, fPhone, fEmail, fOrg, fTitle;
+    private TextView nameHint, contactHint;
 
     public HomeScreen(Activity a, Host h) {
         super(a);
@@ -347,6 +358,10 @@ public final class HomeScreen extends FrameLayout {
             @Override public void onReceiveOnly() { iosChose(); }
             @Override public void onCancel() { iosView.dismiss(); }
             @Override public void onDone() { iosView.dismiss(); }
+            @Override public void onSave() {
+                if (theirs != null) saveToContacts(theirs);
+                iosView.dismiss();
+            }
             @Override public void onDismissed() {
                 iosBumpAt = 0;
                 iosFizzled = false;
@@ -381,6 +396,7 @@ public final class HomeScreen extends FrameLayout {
                 break;
             case "RECEIVED":
                 awaitingCard = false;
+                sendWaitingSince = 0;
                 receivedAt = now;
                 failAt = 0;
                 theirs = readLastCard();
@@ -389,6 +405,14 @@ public final class HomeScreen extends FrameLayout {
                     iosTheirs = iosCard(theirs);
                     if (iosUserChose) iosView.onCardReceived(iosTheirs);
                 }
+                break;
+            case "SEND":
+                if (detail.startsWith("connecting")) sendWaitingSince = now;
+                // "done … exchange=200" comes ~40 ms BEFORE its RECEIVED: keep waiting until RECEIVED,
+                // or the give-up fires in that gap (2026-12-02 22:32:57, "Sharing Cancelled" with the
+                // card already in). Any other outcome ends the wait.
+                else if (detail.startsWith("failed")
+                        || (detail.startsWith("done") && !detail.contains("exchange=200"))) sendWaitingSince = 0;
                 break;
             case "ASK":
                 // The iPhone asked to send (auto-accepted by the engine). Files follow on /Upload.
@@ -434,6 +458,7 @@ public final class HomeScreen extends FrameLayout {
                 fail("A file arrived but couldn't be saved: " + shorten(detail));
                 break;
             case "HOOK_STUCK":
+            case "HOOK_BYPASSED":
                 // Not a failure: NameDrop still runs, on the slower unhooked timing. It lasts until
                 // a reboot, so the hint stays (across Stop/Start) until a hook comes up again.
                 hookStuck = true;
@@ -507,6 +532,7 @@ public final class HomeScreen extends FrameLayout {
         awaitingCard = false;
         performHapticFeedback(HapticFeedbackConstants.REJECT);
         shake(centerAvatar);
+        android.util.Log.i("NameDropUi", "fail: " + why);
         if (iosView.isActive()) iosView.onFailed("Sharing Failed");
     }
 
@@ -867,8 +893,12 @@ public final class HomeScreen extends FrameLayout {
             iosView.onBumpFizzled();
         }
         if (host.isEngaged() && iosBumpAt == 0) refreshIosStill(now);
-        if (iosView.isActive() && iosBumpAt > 0 && !awaitingCard && receivedAt < iosBumpAt
+        boolean senderWaiting = sendWaitingSince > 0 && now - sendWaitingSince < SEND_WAIT_CAP_MS;
+        if (iosView.isActive() && iosBumpAt > 0 && !awaitingCard && !senderWaiting && receivedAt < iosBumpAt
                 && now - iosBumpAt > IOS_GIVE_UP_MS) {
+            android.util.Log.i("NameDropUi", "gave up: " + (now - iosBumpAt) + " ms after the bump, no card"
+                    + " (sendWaitingSince=" + (sendWaitingSince > 0 ? (now - sendWaitingSince) + " ms ago" : "none")
+                    + ", userChose=" + iosUserChose + ")");
             iosBumpAt = 0;
             iosView.onFailed("Sharing Cancelled");
         }
@@ -926,6 +956,8 @@ public final class HomeScreen extends FrameLayout {
         fEmail.setText(draft.email);
         fOrg.setText(draft.org);
         fTitle.setText(draft.title);
+        clearHint(nameHint, fFirst, fLast);
+        clearHint(contactHint, fPhone, fEmail);
         editorAvatar.setCard(draftForPreview());
         refreshPhotoActions();
         // A lazily added overlay misses the window's initial inset dispatch: pad it directly.
@@ -1003,8 +1035,15 @@ public final class HomeScreen extends FrameLayout {
         done.setPadding(px(12), px(12), px(12), px(12));
         done.setOnClickListener(v -> {
             if (fFirst.getText().toString().trim().isEmpty() && fLast.getText().toString().trim().isEmpty()) {
-                fFirst.setError("Add a name");
+                showHint(nameHint, "Add a first or last name.", fFirst, fLast);
                 fFirst.requestFocus();
+                return;
+            }
+            // An iPhone keeps our card only if /Exchange names a Handle, which is our email or phone
+            // (NameDropReceiver.ourHandle). With neither it shows success and silently drops the card.
+            if (fPhone.getText().toString().trim().isEmpty() && fEmail.getText().toString().trim().isEmpty()) {
+                showHint(contactHint, "Add a phone number or an email — an iPhone only keeps cards that have one.", fPhone, fEmail);
+                fPhone.requestFocus();
                 return;
             }
             closeEditor(true);
@@ -1044,11 +1083,13 @@ public final class HomeScreen extends FrameLayout {
 
         fFirst = field(form, "First name", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS | InputType.TYPE_TEXT_VARIATION_PERSON_NAME);
         fLast = field(form, "Last name", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS | InputType.TYPE_TEXT_VARIATION_PERSON_NAME);
+        nameHint = hint(form);
         fPhone = field(form, "Phone", InputType.TYPE_CLASS_PHONE);
         fEmail = field(form, "Email", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        contactHint = hint(form);
         fOrg = field(form, "Company", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
         fTitle = field(form, "Job title", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
-        TextView note = text("This is the card an iPhone receives when you NameDrop. Email is also used as your sharing handle.", 13, FG3, 400);
+        TextView note = text("This is the card an iPhone receives when you NameDrop. Your email (or, without one, your phone) is how the iPhone files it.", 13, FG3, 400);
         note.setPadding(px(4), px(16), px(4), 0);
         form.addView(note, wrap());
 
@@ -1061,6 +1102,8 @@ public final class HomeScreen extends FrameLayout {
         };
         fFirst.addTextChangedListener(w);
         fLast.addTextChangedListener(w);
+        for (EditText e : new EditText[] { fFirst, fLast }) e.addTextChangedListener(clearOnType(nameHint, fFirst, fLast));
+        for (EditText e : new EditText[] { fPhone, fEmail }) e.addTextChangedListener(clearOnType(contactHint, fPhone, fEmail));
         fOrg.addTextChangedListener(w);
 
         editor.setVisibility(GONE);
@@ -1080,10 +1123,56 @@ public final class HomeScreen extends FrameLayout {
         e.setHint(label);
         e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         e.setSingleLine(true);
-        e.setBackground(round(0x14FFFFFF, px(14), 0x1AFFFFFF));
+        e.setBackground(round(FIELD_BG, px(14), FIELD_STROKE));
         e.setPadding(px(16), px(14), px(16), px(14));
         form.addView(e, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return e;
+    }
+
+    private static final int WARN = 0xFFFF6961;   // iOS-ish soft red, readable on the dark sheet
+    private static final int FIELD_BG = 0x14FFFFFF, FIELD_STROKE = 0x1AFFFFFF;
+
+    /** An inline warning line under a group of fields; hidden until a check fails. */
+    private TextView hint(LinearLayout form) {
+        TextView t = text("", 13, WARN, 500);
+        t.setPadding(px(6), px(8), px(4), 0);
+        t.setVisibility(GONE);
+        form.addView(t, wrap());
+        return t;
+    }
+
+    private void showHint(TextView hint, String msg, EditText... fields) {
+        hint.setText("\u24D8  " + msg);
+        if (hint.getVisibility() != VISIBLE) {
+            hint.setAlpha(0f);
+            hint.setTranslationY(-px(4));
+            hint.setVisibility(VISIBLE);
+            hint.animate().alpha(1f).translationY(0).setDuration(180).start();
+        }
+        for (EditText f : fields) {
+            GradientDrawable g = round(0x1AFF6961, px(14), 0);
+            g.setStroke(px(1.5f), 0xCCFF6961);
+            f.setBackground(g);
+            shake(f);
+        }
+        performHapticFeedback(android.view.HapticFeedbackConstants.REJECT);
+    }
+
+    private void clearHint(TextView hint, EditText... fields) {
+        if (hint == null || hint.getVisibility() != VISIBLE) return;
+        hint.animate().cancel();
+        hint.setVisibility(GONE);
+        for (EditText f : fields) f.setBackground(round(FIELD_BG, px(14), FIELD_STROKE));
+    }
+
+    private android.text.TextWatcher clearOnType(TextView hint, EditText... fields) {
+        return new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int st, int c, int af) { }
+            public void onTextChanged(CharSequence s, int st, int b, int c) { }
+            public void afterTextChanged(android.text.Editable e) {
+                if (e.toString().trim().length() > 0) clearHint(hint, fields);
+            }
+        };
     }
 
     private void hideSheet() {
@@ -1093,6 +1182,29 @@ public final class HomeScreen extends FrameLayout {
             removeView(s);
             if (sheet == s) sheet = null;
         }).start();
+    }
+
+    /** Opens the system "new contact" screen pre-filled with their card; the user confirms there. */
+    private void saveToContacts(ContactCard c) {
+        Intent i = new Intent(ContactsContract.Intents.Insert.ACTION);
+        i.setType(ContactsContract.RawContacts.CONTENT_TYPE);
+        i.putExtra(ContactsContract.Intents.Insert.NAME, c.fullName());
+        if (!c.phone.isEmpty()) i.putExtra(ContactsContract.Intents.Insert.PHONE, c.phone);
+        if (!c.email.isEmpty()) i.putExtra(ContactsContract.Intents.Insert.EMAIL, c.email);
+        if (!c.org.isEmpty()) i.putExtra(ContactsContract.Intents.Insert.COMPANY, c.org);
+        if (!c.title.isEmpty()) i.putExtra(ContactsContract.Intents.Insert.JOB_TITLE, c.title);
+        if (c.photoJpeg != null) {
+            ArrayList<ContentValues> data = new ArrayList<>();
+            ContentValues p = new ContentValues();
+            p.put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE);
+            p.put(ContactsContract.CommonDataKinds.Photo.PHOTO, c.photoJpeg);
+            data.add(p);
+            i.putParcelableArrayListExtra(ContactsContract.Intents.Insert.DATA, data);
+        }
+        try {
+            act.startActivity(i);
+        } catch (Exception ignored) {
+        }
     }
 
     // ---- little helpers --------------------------------------------------------------------

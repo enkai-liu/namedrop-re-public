@@ -98,6 +98,16 @@ final class NameDropControl {
     static boolean hookKnowsGap() {
         return hookKnowsGap;
     }
+    /**
+     * The Engine is about to attach Frida to the NFC service, which freezes it. Until the hook is up
+     * (or has failed), the cycle keeps reader mode OFF so the Pixel's default polling, with Apple's
+     * "ignore" ECP frame, is what stays on the air (see Engine.INJECT_SETTLE_MS).
+     */
+    private static volatile boolean injecting;
+
+    static boolean isInjecting() {
+        return injecting;
+    }
     private static volatile File lastCardFile;
 
     private NameDropControl() {
@@ -430,8 +440,8 @@ final class NameDropControl {
             case "SENT": state = "SENT"; OutgoingFiles.onSent(detail); break;
             case "SEND_FAILED": OutgoingFiles.onFailed(detail); break;
             case "LINK_DOWN": state = "LINK_DOWN"; break;
-            case "ERROR": case "SU_DENIED": state = "ERROR"; endHookPending(); break;
-            case "STOPPED": case "EXITED": state = "OFF"; hooked = false; rootEmitting = false; endHookPending(); break;
+            case "ERROR": case "SU_DENIED": state = "ERROR"; injecting = false; endHookPending(); break;
+            case "STOPPED": case "EXITED": state = "OFF"; hooked = false; injecting = false; rootEmitting = false; endHookPending(); break;
             case "EMITTER":
                 if (detail.startsWith("started")) {
                     rootEmitting = true;
@@ -443,6 +453,8 @@ final class NameDropControl {
                 break;
             case "EMITTER_ERROR": rootEmitting = false; break;
             case "HOOK":
+                if (detail.startsWith("preparing to inject")) injecting = true;
+                else if (!detail.startsWith("injecting") && !detail.startsWith("activation guard")) injecting = false;
                 if (detail.startsWith("active")) {
                     // Hooked, the card stays selectable while emitting, so the OFF window no
                     // longer buys card time; shorten it for more bursts per minute.
@@ -458,11 +470,16 @@ final class NameDropControl {
                 }
                 break;
             case "HOOK_STUCK":
+                injecting = false;
                 // A leftover Frida agent: this inject cannot succeed, so stop waiting for it now
                 // rather than at the 15 s timeout. The Engine's "HOOK failed" follows.
                 endHookPending();
                 break;
             case "HOOK_LOST":
+            case "HOOK_BYPASSED":
+                // BYPASSED: the hook is loaded but the NFC service no longer goes through it, so the
+                // gap marker was aired (Apple Wallet on the iPhone). Same as lost: unhooked cycle,
+                // whose OFF step airs the Pixel's own "ignore" frame and leaves the card listening.
                 hooked = false;
                 hookKnowsGap = false;
                 EcpEmitter.setCycle(500, 2000);

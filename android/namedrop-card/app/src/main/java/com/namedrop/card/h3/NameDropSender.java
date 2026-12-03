@@ -143,18 +143,26 @@ public final class NameDropSender {
             NSDictionary ex = new NSDictionary();
             ex.put("TransferID", tidDict);
             ex.put("FullName", fullName);
+            // Same rule as the receiver: email if we have one, else the phone (NameDropReceiver.ourHandle).
+            NSDictionary h = email != null && !email.isEmpty() ? null : NameDropReceiver.ourHandle();
             if (email != null && !email.isEmpty()) {
                 NSDictionary e = new NSDictionary();
                 e.put("_0", email);
-                NSDictionary h = new NSDictionary();
+                h = new NSDictionary();
                 h.put("email", e);
-                ex.put("Handle", h);
             }
+            if (h != null) ex.put("Handle", h);
+            log.accept("SEND /Exchange our Handle " + (h == null ? "(none)" : h.toXMLPropertyList().replaceAll("\\s+", " ")));
             ex.put("VCardData", new NSData(vcard));
-            r = c.post("/Exchange", ex, 30_000);
+            // /Exchange waits on the iPhone user too (seen 2026-12-02: 24.4 s, against 30 s here), so the
+            // same long timeout as /Ask.
+            r = c.post("/Exchange", ex, askTimeoutMs);
             o.exchange = r.status;
             log.accept("SEND /Exchange -> " + o.exchange + " (" + r.body.length + " B)");
             NSDictionary d = parse(r.body);
+            // The iPhone's Handle (email or phone, whichever its NameDrop is set to share): the
+            // reference for what our own /Exchange should carry for a phone-only card.
+            if (d != null) log.accept("SEND /Exchange peer Handle " + (d.containsKey("Handle") ? d.get("Handle").toXMLPropertyList().replaceAll("\\s+", " ") : "(none)"));
             if (d != null && d.get("VCardData") instanceof NSData) {
                 o.peerVcard = ((NSData) d.get("VCardData")).bytes();
                 o.peerName = d.containsKey("FullName") ? d.get("FullName").toJavaObject().toString() : "card";

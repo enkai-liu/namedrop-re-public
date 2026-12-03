@@ -23,6 +23,14 @@
         android:allowBackup="false"
         android:label="NameDrop Card">
 
+        <!-- This APK is also an LSPosed module (xposed/NfcCoexistModule): the NFC coexist hook,
+             scoped to com.google.android.nfc, idle unless debug.namedrop.hook=1. -->
+        <meta-data android:name="xposedmodule" android:value="true" />
+        <meta-data android:name="xposeddescription"
+            android:value="NameDrop: emit ECP and stay an HCE card at once (rm-listen), only while the engine runs" />
+        <meta-data android:name="xposedminversion" android:value="93" />
+        <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
+
         <!-- Share a file into NameDrop: it is queued to SEND to an iPhone on the next bump. -->
         <activity
             android:name=".ShareActivity"

@@ -133,6 +133,9 @@ final class ContactCardView extends View {
         if (mode == Mode.PROMPT) {
             drawPill(c, leftPill, "Receive Only");
             drawPill(c, rightPill, "Share");
+        } else if (mode == Mode.RECEIVED) {
+            drawPill(c, leftPill, "Done");
+            drawPill(c, rightPill, "Save");
         } else {
             drawPill(c, singlePill, mode == Mode.WAITING ? "Cancel" : "Done");
         }
@@ -178,7 +181,7 @@ final class ContactCardView extends View {
     public boolean onTouchEvent(MotionEvent e) {
         if (e.getAction() == MotionEvent.ACTION_UP && taps != null && getAlpha() > 0.9f) {
             float x = e.getX(), y = e.getY();
-            if (mode == Mode.PROMPT) {
+            if (mode == Mode.PROMPT || mode == Mode.RECEIVED) {
                 if (leftPill.contains(x, y)) taps.onSecondary();
                 else if (rightPill.contains(x, y)) taps.onPrimary();
             } else if (singlePill.contains(x, y)) {

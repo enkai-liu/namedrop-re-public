@@ -11,6 +11,16 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        // Only the LSPosed module's native half (cpp/) is native; the Pixel 9 is arm64.
+        ndk { abiFilters += "arm64-v8a" }
+    }
+
+    ndkVersion = "27.2.12479018"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     // Two per-user inputs the root engine loads from the APK, copied in at build time from where the
@@ -55,6 +65,8 @@ dependencies {
     implementation("com.googlecode.plist:dd-plist:1.28")
     // The "iOS" look on the home screen: android/namedrop-ui/ui (no dependencies of its own).
     implementation(project(":ui"))
+    // LSPosed provides the Xposed API at run time; it must NOT be packaged into the APK.
+    compileOnly("de.robv.android.xposed:api:82")
 }
 
 val repoRoot = rootProject.file("../..")

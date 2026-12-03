@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- LSPosed scope of xposed/NfcCoexistModule: the NFC service only. -->
+    <string-array name="xposed_scope">
+        <item>com.google.android.nfc</item>
+    </string-array>
+</resources>

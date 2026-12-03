@@ -125,8 +125,46 @@ Java.perform(function () {
       IN_OURS = false;
     }
   };
+  // Callers that ART compiled with enableDiscovery INLINED never reach the hook above: Frida
+  // replaces the method, not the copies already built into its callers. Seen 2026-12-02: from
+  // 20:55:58 on (and from the start after a reboot, the profile having made them AOT-hot) every
+  // gap was polled onto the air as a plain type-A frame -- Apple Wallet on the iPhone -- while the
+  // hook said "installed". So send every call site back to the interpreter, where the call is a
+  // real call again. The call sites, from dexdump of NfcNciApexGoogle@372038780: all four are
+  // invoke-interface DeviceHost.enableDiscovery. Re-check them after an NFC module update.
+  // "installed" FIRST: the Engine waits for it and kills frida-inject on its timeout, and a kill
+  // mid-script leaves the agent stuck in the NFC service until a reboot (a Frida trap). On a
+  // re-attach (Stop, then Start) the deopt below once took over 10 s (2026-12-02 21:23:49), the
+  // timeout fired, and every later Start ran unhooked. So report first, then deopt off this thread.
   log({ ev: "installed" });
+  setTimeout(function () { Java.perform(deoptCallers); }, 0);
 });
+
+function deoptCallers() {
+  var sites = [
+    ["com.android.nfc.NfcService", "applyRouting", ["boolean"]],
+    ["com.android.nfc.NfcService", "clearT3tIdentifiersCache", []],
+    ["com.android.nfc.NfcService$NfcServiceHandler", "handleMessage", ["android.os.Message"]],
+  ];
+  sites.forEach(function (st) {
+    var name = st[0] + "." + st[1];
+    try {
+      var m = Java.use(st[0])[st[1]];
+      var o = m.overload.apply(m, st[2]);
+      // A method a previous session already sent back to the interpreter stays there after its
+      // detach; asking again is where the slow re-attach was, so skip it.
+      var already = false;
+      try { already = Java.isMethodDeoptimized(o); } catch (e0) { already = false; }
+      if (already) { log({ ev: "deopt", method: name, deoptimized: true, already: true }); return; }
+      Java.deoptimizeMethod(o);
+      var ok = null;
+      try { ok = Java.isMethodDeoptimized ? Java.isMethodDeoptimized(o) : null; } catch (e2) { ok = null; }
+      log({ ev: "deopt", method: name, deoptimized: ok });
+    } catch (e) {
+      log({ ev: "deopt", method: name, err: String(e) });   // never fatal: the gap watch still guards
+    }
+  });
+}
 
 function installGuard() {
   var H = Java.use("com.android.nfc.cardemulation.HostEmulationManager");

@@ -49,9 +49,23 @@ whenever you regenerate the identity, because the NFC half and the TLS half must
 Then on the phone, **Magisk → Superuser → allow "NameDrop Card"**. Magisk v31 does not prompt;
 without the grant, Start shows `SU_DENIED`.
 
+**Recommended: run the NFC hook as an LSPosed module instead of through Frida.** The APK is also an
+LSPosed module carrying the same hook (Java + a small native library). Loaded at boot, it needs no
+attach (which can freeze the NFC service for seconds) and leaves no agent behind to get stuck; the
+app uses it when present and falls back to `frida-inject` otherwise. Tested with
+[Vector](https://github.com/JingMatrix/Vector) v2.2 (the maintained LSPosed, renamed):
+1. Magisk → Settings → **Zygisk on**, reboot.
+2. Install the Vector **Release** zip in Magisk → Modules → Install from storage, reboot.
+3. In the Vector manager → Modules → **NameDrop Card**: enable it and tick
+   **`com.google.android.nfc`** in its scope (untick "hide system apps" in the list's menu to see it).
+4. Reboot. Reboot again after any app update that changes the module (`xposed/`, `cpp/`): the NFC
+   service only loads module code when it starts.
+
+Start then logs `HOOK active rm-listen+gap (LSPosed module)` within a second.
+
 ### Use
 
-1. Open **NameDrop Card**, set your card with **Edit**, and tap **Start NameDrop**. A few seconds
+1. Open **NameDrop Card**, set your card with **Edit** (it needs a phone number or an email: an iPhone keeps only cards that carry one), and tap **Start NameDrop**. A few seconds
    later the NFC hook is in (`HOOK active rm-listen` in the log); bumps work before that too, just
    less reliably.
 2. iPhone: unlocked, AirDrop set to **Everyone**, any screen **without a share sheet up** (a share
@@ -98,6 +112,7 @@ a bump; read `nfcd`, `rapportd` and `sharingd` from the archive with `log show -
 |---|---|
 | `SU_DENIED` | Grant the app in Magisk → Superuser. |
 | `HOOK unavailable: /data/local/tmp/frida-inject missing` | Run `scripts/install-frida-inject.sh`. Without the hook it still works, with more misses. |
+| `HOOK failed: LSPosed module without its native half` | The module loaded but its native library did not: check the Vector log (`/data/adb/lspd/log/modules_*.log`) for `NDHOOK` lines. The app runs unhooked meanwhile. |
 | `HOOK failed … Operation was cancelled` | An earlier frida-inject was killed mid-script and left its agent loaded. **Reboot** the phone; don't kill the NFC service. |
 | Start fails with a `NullPointerException` from `IMoseyService.start` | The Wi-Fi hotspot is on. Turn it off. |
 | Only `D2760000850101` selects, never boop | iOS reads the Pixel as a plain tag. Check Quick Share is closed and you're bumping mid-body. |
@@ -162,7 +177,8 @@ handshake, announced only from then on, with a TTL-0 goodbye for the previous on
 
 **The NFC hook (root).** Android can't ask for "poll with an annotation AND stay a card": the
 framework disables listening in reader mode. `scripts/frida/nfc-coexist-hook.js`, injected into
-`com.google.android.nfc` with `frida-inject`, rewrites that one discovery configuration so the
+`com.google.android.nfc` with `frida-inject` (or the same hook as an LSPosed module,
+`xposed/NfcCoexistModule.java` + `cpp/nd_nfc_hook.cpp`), rewrites that one discovery configuration so the
 Pixel emits and stays a card. It also carries an **activation guard**: the app re-arms reader mode
 several times a second, and a re-arm landing just after an iPhone activates the card used to tear
 the handshake down; while an activation is live, the guard drops the app's re-arms at the binder

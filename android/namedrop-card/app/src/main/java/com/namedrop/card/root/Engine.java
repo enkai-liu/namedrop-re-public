@@ -222,10 +222,15 @@ public final class Engine {
         stopped = true;
         emit("STOPPING", why);
         if (emitter != null) emitter.stop();
+        if (moduleArmed) {
+            disarmModule();
+            emit("HOOK", "module disarmed");
+        }
         if (hook != null && hook.isAlive()) {
             hook.destroy();
             emit("HOOK", "detached");
         }
+        if (gapLog != null) gapLog.destroy();
         if (ring != null && ring.isAlive()) {
             ring.destroy();
             emit("CAPTURE", "stopped " + RING + "{0,1,2}");
@@ -268,6 +273,8 @@ public final class Engine {
     /** touch it to run the hook WITHOUT the activation guard (the A/B control). */
     static final String NO_GUARD = "/data/local/tmp/namedrop/no-guard";
     static final long HOOK_TIMEOUT_MS = 15_000;
+    /** Longer than the app's longest cycle phase (ON 500 ms), so its next tick has dropped reader mode. */
+    static final long INJECT_SETTLE_MS = 700;
     private static Process hook;
     private static volatile boolean hookActive;
 
@@ -303,11 +310,120 @@ public final class Engine {
         }
     }
 
-    // ---- the NFC coexist hook, via frida-inject (scripts/frida/nfc-coexist-hook.js) -------------
-    private static void startHook() {
-        startFridaHook();
+    // ---- preferred: the LSPosed module (xposed/NfcCoexistModule + cpp/nd_nfc_hook.cpp) ----------
+    // The same rm-listen hook, already loaded into the NFC service by LSPosed; it acts only while
+    // debug.namedrop.hook=1. We arm it, then read its NDHOOK logcat lines: "rewrite ok" = active.
+    // No NDHOOK line at all within MODULE_TIMEOUT_MS = no module installed -> the Frida path below.
+    // A module that answers but cannot work is NOT backed up by Frida: two hooks on one ArtMethod.
+    static final String HOOK_PROP = "debug.namedrop.hook";
+    static final long MODULE_TIMEOUT_MS = 8_000;
+    private static Process moduleLog;
+    private static volatile boolean moduleArmed, modulePresent;
+
+    /**
+     * Could an LSPosed module be running in the NFC service at all? Only if LSPosed is installed,
+     * and LSPosed is a Magisk module (/data/adb/modules/<id>: "lsposed" in most forks, "zygisk_vector" in Vector).
+     * Without this check every Start waited the full MODULE_TIMEOUT_MS for a module that is not
+     * installed, and the first ~10 s of bumps ran on the slow unhooked cycle (2026-11-29: 4/4 starts,
+     * hook live 9.4-9.9 s after READY; the first tries in that window were all tag reads).
+     * ⚠️ Not the NFC service's memory map: it maps our base.apk anyway (it reads our HCE service's
+     * metadata from it), and LSPosed would load our native lib straight out of that same APK.
+     * Unknown (the listing failed) counts as present, so the old wait still covers it.
+     */
+    private static boolean moduleMaybeLoaded() {
+        try {
+            String mods = sh("ls /data/adb/modules/ && echo __OK__");
+            if (!mods.contains("__OK__")) return true;
+            String m = mods.toLowerCase(java.util.Locale.ROOT);
+            // JingMatrix's fork renamed itself Vector in v2.0 (module id zygisk_vector).
+            return m.contains("lsposed") || m.contains("vector");
+        } catch (Exception e) {
+            return true;
+        }
     }
 
+    private static void startHook() {
+        if (!moduleMaybeLoaded()) {
+            emit("HOOK", "LSPosed not installed -- frida-inject straight away");
+            startFridaHook();
+            return;
+        }
+        try {
+            String since = String.format(java.util.Locale.ROOT, "%.3f", System.currentTimeMillis() / 1000.0);
+            Process lc = new ProcessBuilder("logcat", "-v", "brief", "-T", since, "-s", "NDHOOK:I")
+                    .redirectErrorStream(true).start();
+            moduleLog = lc;
+            sh("setprop " + HOOK_PROP + " 1");
+            moduleArmed = true;
+            emit("HOOK", "arming the LSPosed module (" + HOOK_PROP + "=1)");
+            Thread rd = new Thread(() -> readModuleLog(lc), "module-log");
+            rd.setDaemon(true);
+            rd.start();
+        } catch (Exception e) {
+            emit("HOOK", "module arm failed: " + e + " -- trying frida-inject");
+            disarmModule();
+            startFridaHook();
+            return;
+        }
+        Thread to = new Thread(() -> {
+            try { Thread.sleep(MODULE_TIMEOUT_MS); } catch (InterruptedException ignored) { }
+            if (stopped || hookActive) return;
+            if (!modulePresent) {
+                disarmModule();
+                emit("HOOK", "no LSPosed module answered in " + MODULE_TIMEOUT_MS / 1000 + " s -- trying frida-inject");
+                startFridaHook();
+            } else {
+                disarmModule();
+                emit("HOOK", "failed: LSPosed module answered but made no rewrite -- unhooked timing");
+            }
+        }, "module-timeout");
+        to.setDaemon(true);
+        to.start();
+    }
+
+    /** The running module handles the listen-only gap marker (it logged "caps: gap"). */
+    private static volatile boolean moduleGap;
+
+    private static void readModuleLog(Process lc) {
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(lc.getInputStream()))) {
+            String ln;
+            while ((ln = r.readLine()) != null) {
+                if (!ln.contains("NDHOOK")) continue;
+                modulePresent = true;
+                if (ln.contains("NOT hooked") || ln.contains("MISSING") || ln.contains("failed")) {
+                    // The native half is not in: rewriting would be the "rm" variant (not a card).
+                    // The module itself refuses to rewrite; say so, and stay unhooked.
+                    emit("HOOK", "failed: LSPosed module without its native half (" + ln.substring(ln.indexOf("NDHOOK")) + ")");
+                    disarmModule();
+                    return;
+                }
+                // Only the module code actually running in the NFC service counts: after an APK
+                // update it is the OLD code until the service restarts (a reboot).
+                if (ln.contains("caps: gap")) moduleGap = true;
+                if (ln.contains("rewrite ok")) {
+                    if (!hookActive && !gapBypassed) {
+                        hookActive = true;
+                        emit("HOOK", "active rm-listen" + (moduleGap ? "+gap" : "") + " (LSPosed module)");
+                        emitterTiming();
+                    }
+                    emit("HOOK_REWRITES", ln.replaceAll(".*rewrite ok n=(\\d+).*", "$1"));
+                } else if (ln.contains("loaded:") && hookActive) {
+                    emit("HOOK_LOG", "NFC service restarted; LSPosed re-hooked it: " + ln.substring(ln.indexOf("NDHOOK")));
+                } else {
+                    emit("HOOK_LOG", ln.substring(ln.indexOf("NDHOOK")));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void disarmModule() {
+        try { sh("setprop " + HOOK_PROP + " 0"); } catch (Exception ignored) { }
+        moduleArmed = false;
+        if (moduleLog != null) moduleLog.destroy();
+    }
+
+    // ---- fallback: Frida ------------------------------------------------------------------------
     private static void startFridaHook() {
         File inj = new File(FRIDA_INJECT);
         if (!inj.canExecute()) {
@@ -331,6 +447,15 @@ public final class Engine {
             // the agent is unverified, so this alone is not a verdict (the "cancelled" error is).
             String agent = leftoverAgent(pid);
             if (!agent.isEmpty()) emit("HOOK_LOG", "frida agent already mapped in nfc pid " + pid + ": " + agent);
+            // Attaching freezes the NFC service (~1.3 s usually; 13 s on the first inject after a
+            // reboot, 2026-12-02 21:10:09-22). The NFCC keeps polling with its last configuration,
+            // and our ECP annotation is only a burst on each re-arm, so a frozen service leaves a
+            // type-A field with NO Apple ECP on the air: an iPhone takes it for a payment terminal
+            // and opens Apple Wallet (iPhone nfcd CategoryFromField=0x0 at Pixel ~21:10:18.5).
+            // So the app first drops reader mode: the Pixel's default polling carries Apple's
+            // "ignore" ECP frame (6A01CF0000), which tells an iPhone not to show a payment card.
+            emit("HOOK", "preparing to inject: app drops reader mode first (" + INJECT_SETTLE_MS + " ms)");
+            Thread.sleep(INJECT_SETTLE_MS);
             Process h = new ProcessBuilder(FRIDA_INJECT, "-p", pid, "-s", js.getPath(),
                     "-P", "{\"variant\":\"rm-listen\",\"guard\":" + guard + "}")
                     .redirectErrorStream(true).start();
@@ -344,7 +469,7 @@ public final class Engine {
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(h.getInputStream()))) {
                     String ln;
                     while ((ln = r.readLine()) != null) {
-                        // Known trap: a frida-inject killed mid-script leaves its agent
+                        // Frida trap: a frida-inject killed mid-script leaves its agent
                         // loaded in the NFC service, and every later inject fails "Operation was
                         // cancelled". Only a reboot clears it (never kill the NFC service: trap 3).
                         // Say so once, instead of a bare "frida-inject exited 1".
@@ -355,7 +480,7 @@ public final class Engine {
                         }
                         if (ln.contains("\"ev\":\"installed\"")) java = true;
                         if (ln.contains("\"installed\":true")) nat = true;
-                        if (!hookActive && java && nat) {
+                        if (!hookActive && !gapBypassed && java && nat) {
                             hookActive = true;
                             emit("HOOK", "active rm-listen (nfc pid " + pid + ")");
                             emitterTiming();
@@ -369,6 +494,7 @@ public final class Engine {
                                 || ln.contains("\"ev\":\"guard\"")) {
                             emit("HOOK_GUARD", ln.substring(ln.indexOf('{')));
                         }
+                        if (ln.contains("\"ev\":\"deopt\"")) emit("HOOK_LOG", ln.substring(ln.indexOf('{')));
                         if (!ln.contains("NFCHOOK") && other++ < 20) emit("HOOK_LOG", ln);
                     }
                 } catch (Exception ignored) {
@@ -385,15 +511,85 @@ public final class Engine {
             rd.start();
             Thread to = new Thread(() -> {
                 try { Thread.sleep(HOOK_TIMEOUT_MS); } catch (InterruptedException ignored) { }
-                if (!hookActive && h.isAlive()) {
-                    emit("HOOK", "failed: not installed after " + HOOK_TIMEOUT_MS / 1000 + " s -- killing frida-inject");
-                    h.destroy();
+                // Not after a bypass: the script DID install (hookActive went false only because the
+                // gap watch caught the NFC service going around it), and killing frida-inject
+                // mid-script can leave its agent stuck in the NFC service until a reboot.
+                // Never kill it here. A kill while the script is still running leaves its agent stuck
+                // in the NFC service, and every later Start runs unhooked until a reboot (2026-12-02
+                // 21:24-21:30, "frida agent already mapped"). Run unhooked; if it does come up late,
+                // the reader thread switches us to hooked, and Stop detaches it as usual.
+                if (!hookActive && !gapBypassed && h.isAlive()) {
+                    emit("HOOK", "failed: not installed after " + HOOK_TIMEOUT_MS / 1000 + " s -- unhooked timing (frida-inject left running)");
                 }
             }, "hook-timeout");
             to.setDaemon(true);
             to.start();
         } catch (Exception e) {
             emit("HOOK", "failed: " + e);
+        }
+    }
+
+    // ---- gap watch: the listen-only gap must turn polling OFF ------------------------------------
+    // The app's gap is an ordinary tech-A reader mode carrying the "NDGAP\0" marker, and only the
+    // hook turns it into polling off. If the hook is live but no longer reached, the NFC service airs
+    // the marker as the frame in front of a real type-A poll: no Apple ECP, so an iPhone takes the
+    // Pixel for a payment terminal and opens Apple Wallet, and the hook's card-while-polling rewrite
+    // is gone too (no activations reach our card). Measured 2026-12-02 20:55:58: after it, every gap
+    // logged tech_mask 01/09 instead of 00, across three re-injections and an app restart, with
+    // "HOOK active" each time; five Wallet pop-ups on the iPhone (nfcd CategoryFromField=0x0). Only a
+    // reboot of the phone (a fresh NFC service) is known to clear it.
+    // So we read the NFC service's own log: after our setReaderMode with the marker, its next
+    // nfcManager_enableDiscovery must say tech_mask = 00. Three bypassed gaps in a row -> HOOK_BYPASSED,
+    // and the app drops back to the unhooked cycle, whose OFF step airs the Pixel's own "ignore" frame.
+    static final String GAP_MARKER = "annotation: 4e4447415000";
+    // 3, not 2: the hook now reports "installed" before its deopt finishes (normally <1 s), so the
+    // first gap can still go around it.
+    static final int GAP_BYPASS_LIMIT = 3;
+    private static Process gapLog;
+    private static volatile boolean gapBypassed;
+
+    private static void startGapWatch() {
+        try {
+            String since = String.format(java.util.Locale.ROOT, "%.3f", System.currentTimeMillis() / 1000.0);
+            Process lc = new ProcessBuilder("logcat", "-v", "brief", "-T", since,
+                    "-s", "NfcService:D", "libnfc_nci:D").redirectErrorStream(true).start();
+            gapLog = lc;
+            Thread rd = new Thread(() -> readGapLog(lc), "gap-watch");
+            rd.setDaemon(true);
+            rd.start();
+        } catch (Exception e) {
+            emit("WARN", "gap watch unavailable: " + e);   // never fatal
+        }
+    }
+
+    private static void readGapLog(Process lc) {
+        boolean pending = false;
+        int bypassed = 0;
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(lc.getInputStream()))) {
+            String ln;
+            while ((ln = r.readLine()) != null && !stopped) {
+                if (ln.contains("setReaderMode: uid=")) {
+                    pending = ln.contains("com.namedrop.card") && ln.contains(GAP_MARKER) && hookActive;
+                    continue;
+                }
+                if (!pending) continue;
+                int i = ln.indexOf("nfcManager_enableDiscovery: enter; tech_mask = ");
+                if (i < 0) continue;
+                pending = false;
+                String mask = ln.substring(i + "nfcManager_enableDiscovery: enter; tech_mask = ".length()).trim();
+                if (mask.equals("00") || mask.equals("0")) {
+                    bypassed = 0;
+                    continue;
+                }
+                if (++bypassed >= GAP_BYPASS_LIMIT && !gapBypassed) {
+                    gapBypassed = true;
+                    hookActive = false;
+                    emit("HOOK_BYPASSED", "the listen-only gap was polled onto the air (tech_mask " + mask
+                            + "): the NFC service no longer goes through the hook -- reboot the phone; unhooked timing until then");
+                    emitterTiming();
+                }
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -424,7 +620,7 @@ public final class Engine {
             byte[] b = java.nio.file.Files.readAllBytes(new File(cardPath).toPath());
             com.namedrop.card.ui.ContactCard c = com.namedrop.card.ui.ContactCard.parse(b);
             if (c.fullName().isEmpty()) throw new IllegalStateException("card has no name");
-            NameDropReceiver.setCard(b, c.fullName(), c.email, c.first.isEmpty() ? c.fullName() : c.first + "'s Pixel");
+            NameDropReceiver.setCard(b, c.fullName(), c.email, c.phone, c.first.isEmpty() ? c.fullName() : c.first + "'s Pixel");
             emit("CARD", c.fullName() + " (" + b.length + " B)");
         } catch (Throwable t) {
             emit("WARN", "card " + cardPath + ": " + t + " -- sending the built-in card");
@@ -499,7 +695,7 @@ public final class Engine {
             emit("RECEIVER", "[::]:" + PORT + " h3");
 
             // NFC-initiated AirDrop (file send): also serve the legacy _airdrop._tcp HTTPS transport,
-            // since which one the bumped iPhone uses for a file is unmeasured (the project notes
+            // since which one the bumped iPhone uses for a file is unmeasured (project notes
             // item 3). `touch /data/local/tmp/namedrop/no-airdrop-tcp` turns it off (NameDrop only).
             stage = "AirDrop HTTPS server";
             int adPort = 0;
@@ -542,6 +738,7 @@ public final class Engine {
             emit("READY", "bump away");
             startEmitter();
             startHook();
+            startGapWatch();
         } catch (Throwable t) {
             // Name the step and the throwing frame: a bare "java.lang.NullPointerException" from
             // the app's screen is otherwise untraceable without adb.

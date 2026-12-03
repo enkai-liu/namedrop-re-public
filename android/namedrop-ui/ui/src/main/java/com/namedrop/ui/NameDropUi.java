@@ -61,6 +61,10 @@ public interface NameDropUi {
 
         void onDone();
 
+        /** "Save" on the received card: add their card to the phone's contacts. */
+        default void onSave() {
+        }
+
         /** The overlay is fully gone; safe to remove the view or the overlay window. */
         void onDismissed();
     }

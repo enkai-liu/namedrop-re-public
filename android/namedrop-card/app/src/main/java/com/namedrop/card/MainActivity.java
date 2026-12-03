@@ -666,11 +666,32 @@ public class MainActivity extends Activity {
         }
     };
 
+    /** The cycle is parked with reader mode off for a Frida injection (NameDropControl.isInjecting). */
+    private boolean injectHold;
+
     private final Runnable cycleTick = new Runnable() {
         @Override
         public void run() {
             if (EcpEmitter.getArm() != EcpEmitter.Arm.CYCLE) {
                 return;
+            }
+            // Frida is attaching to the NFC service and may freeze it for seconds: hold reader mode
+            // OFF (the default polling's "ignore" frame keeps Apple Wallet shut), and make no NFC
+            // calls at all until the hook is up, so the main thread never blocks on the frozen service.
+            if (NameDropControl.isInjecting() && !NameDropHceService.isInSession()) {
+                if (!injectHold) {
+                    injectHold = true;
+                    Probe.line("EMIT cycle HELD - reader mode off while the hook is injected");
+                    EcpEmitter.cycleOff(MainActivity.this, nfcAdapter);
+                    enableForegroundDispatch("inject-hold");
+                    cyclePhaseOn = false;
+                }
+                handler.postDelayed(this, 100);
+                return;
+            }
+            if (injectHold) {
+                injectHold = false;
+                Probe.line("EMIT cycle RESUMED after the hook injection");
             }
             if (cyclePhaseOn) {
                 // The OFF switch is a discovery reconfiguration too, and it tears down an active

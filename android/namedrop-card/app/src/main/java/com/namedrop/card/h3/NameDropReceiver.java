@@ -75,6 +75,45 @@ public final class NameDropReceiver {
     static volatile String ourName = "Genuine Apple";
     static volatile String ourEmail = "genuine@apple.example";
 
+    static volatile String ourPhone = "";
+
+    /**
+     * The Handle our /Exchange carries: the email if the card has one, else the phone number.
+     * Without any Handle the iPhone drops our card ("Sender did not send contact" / "No contact from
+     * receiver", 2026-12-02: phone-only and name-only cards never landed; email-only did). The only
+     * real Handle seen is an iPhone's {email: {_0: ...}}. The phone key is a GUESS ("phone", Swift
+     * enum case shape) until a real phone Handle is captured; override it without a rebuild by
+     * writing the key into PHONE_HANDLE_KEY_FILE (e.g. `echo phoneNumber > ...`).
+     */
+    static final String PHONE_HANDLE_KEY_FILE = "/data/local/tmp/namedrop/phone-handle-key";
+
+    public static NSDictionary ourHandle() {
+        String kind, value;
+        if (!ourEmail.isEmpty()) { kind = "email"; value = ourEmail; }
+        else if (!ourPhone.isEmpty()) { kind = phoneHandleKey(); value = ourPhone; }
+        else return null;
+        NSDictionary v = new NSDictionary();
+        v.put("_0", value);
+        NSDictionary h = new NSDictionary();
+        h.put(kind, v);
+        return h;
+    }
+
+    static String phoneHandleKey() {
+        try {
+            String k = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(PHONE_HANDLE_KEY_FILE)),
+                    StandardCharsets.UTF_8).trim();
+            if (!k.isEmpty()) return k;
+        } catch (Exception ignored) {
+        }
+        return "phone";
+    }
+
+    public static void setCard(byte[] vcard, String fullName, String email, String phone, String deviceName) {
+        ourPhone = phone == null ? "" : phone;
+        setCard(vcard, fullName, email, deviceName);
+    }
+
     public static void setCard(byte[] vcard, String fullName, String email, String deviceName) {
         ourVcard = vcard;
         ourName = fullName;
@@ -159,6 +198,7 @@ public final class NameDropReceiver {
                 String name = rq.containsKey("FullName") ? rq.get("FullName").toJavaObject().toString() : "card";
                 name = name.replace('\n', ' ').replace('/', '_');
                 save("RECEIVED-" + name + ".vcf", ((NSData) vc).bytes());
+                log("  peer Handle " + (rq.containsKey("Handle") ? rq.get("Handle").toXMLPropertyList().replaceAll("\\s+", " ") : "(none)"));
                 log("  *** RECEIVED CONTACT CARD over NameDrop: " + name + " (" + ((NSData) vc).length() + " B) ***");
                 java.util.function.BiConsumer<String, byte[]> cb = onCardReceived;
                 if (cb != null) cb.accept(name, ((NSData) vc).bytes());
@@ -168,13 +208,9 @@ public final class NameDropReceiver {
             if (tid == null) { NSDictionary t = new NSDictionary(); t.put("id", ""); tid = t; }
             out.put("TransferID", tid);
             out.put("FullName", ourName);
-            if (!ourEmail.isEmpty()) {
-                NSDictionary email = new NSDictionary();
-                email.put("_0", ourEmail);
-                NSDictionary handle = new NSDictionary();
-                handle.put("email", email);
-                out.put("Handle", handle);
-            }
+            NSDictionary handle = ourHandle();
+            if (handle != null) out.put("Handle", handle);
+            log("  our Handle " + (handle == null ? "(none)" : handle.toXMLPropertyList().replaceAll("\\s+", " ")));
             out.put("VCardData", new NSData(ourVcard));
             log("  *** /Exchange -- answering 200 with our own card ***");
         } else if (p.endsWith("discover")) {

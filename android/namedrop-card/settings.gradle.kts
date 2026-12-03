@@ -17,6 +17,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // The Xposed API (compileOnly) for the LSPosed module, xposed/NfcCoexistModule.
+        maven("https://api.xposed.info/") { content { includeGroup("de.robv.android.xposed") } }
     }
 }
 
