@@ -330,6 +330,7 @@ public class MainActivity extends Activity {
             refreshNameDrop();
         }
         @Override public void cardChanged() { NameDropControl.cardChanged(); }
+        @Override public void consent(boolean share) { NameDropControl.sendLine("consent " + (share ? "share" : "receive")); }
         @Override public void openConsole() { showConsole(true); }
         @Override public void pickFileToSend() {
             try {

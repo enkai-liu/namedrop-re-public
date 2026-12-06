@@ -167,6 +167,8 @@ public final class Engine {
                 if (o.ok()) {
                     emit("RECEIVED", Base64.getEncoder().encodeToString(o.peerName.getBytes())
                             + " " + Base64.getEncoder().encodeToString(o.peerVcard));
+                } else if (o.exchange == 200) {
+                    emit("NOCARD", "the iPhone chose Receive Only");
                 }
             } catch (Throwable e) {
                 emit("SEND", "failed: " + e + " (at " + where(e) + ")");
@@ -394,10 +396,7 @@ public final class Engine {
             // one ArtMethod; the NFC service then crashed in frida-agent on Stop, 17:10:00).
             // The app's cycle makes enableDiscovery calls every few hundred ms while the screen is on.
             sh("setprop " + HOOK_PROP + " 0");
-            try { Thread.sleep(1200); } catch (InterruptedException ignored) { }
-            sh("setprop " + HOOK_PROP + " 1");
-            moduleArmed = true;
-            emit("HOOK", "arming the LSPosed module (" + HOOK_PROP + "=1)");
+            emit("HOOK", "arming the LSPosed module (" + HOOK_PROP + "=1) once the screen is on");
             Thread rd = new Thread(() -> readModuleLog(lc), "module-log");
             rd.setDaemon(true);
             rd.start();
@@ -407,6 +406,30 @@ public final class Engine {
             startFridaHook();
             return;
         }
+        // The module notices the switch only at an enableDiscovery call, and the NFC stack makes none
+        // with the screen off. Flipping 0 -> 1 then is invisible to it: no fresh "armed", its counters
+        // carried over, and the Engine sat on unhooked timing after the unlock (2026-12-06 17:45).
+        // So: wait for the screen on + unlocked (the app's cycle then calls enableDiscovery every few
+        // hundred ms), let the module see 0, then 1, then start the answer timeout. Off this thread.
+        Thread arm = new Thread(() -> {
+            RootEmitter gate = new RootEmitter((t, d) -> { });
+            try {
+                while (!stopped && !gate.screenOk()) Thread.sleep(300);
+                if (stopped) return;
+                Thread.sleep(1500);
+                sh("setprop " + HOOK_PROP + " 1");
+                moduleArmed = true;
+            } catch (Exception e) {
+                emit("HOOK", "module arm failed: " + e);
+                return;
+            }
+            armTimeout();
+        }, "module-arm");
+        arm.setDaemon(true);
+        arm.start();
+    }
+
+    private static void armTimeout() {
         Thread to = new Thread(() -> {
             try { Thread.sleep(MODULE_TIMEOUT_MS); } catch (InterruptedException ignored) { }
             if (stopped || hookActive) return;
@@ -762,6 +785,9 @@ public final class Engine {
             }
             tlsKeys = ks;
             NameDropReceiver.onPeerConnected = peer -> emit("PEER", peer);
+            // Share / Receive Only from the app (`consent …` on stdin), held per bump (h3/Consent).
+            com.namedrop.card.h3.Consent.enabled = true;
+            NameDropReceiver.onNoCard = () -> emit("NOCARD", "the iPhone chose Receive Only");
             NameDropReceiver.onCardReceived = (name, vcf) ->
                     emit("RECEIVED", Base64.getEncoder().encodeToString(name.getBytes())
                             + " " + Base64.getEncoder().encodeToString(vcf));
@@ -869,13 +895,22 @@ public final class Engine {
             while ((ln = in.readLine()) != null) {
                 if (ln.trim().equals("stop")) break;
                 if (ln.trim().equals("card")) loadCard();
-                if (ln.startsWith("connect ")) connect(ln.substring(8).trim());
+                if (ln.startsWith("connect ")) {
+                    com.namedrop.card.h3.Consent.reset();   // a new bump (we are the reader)
+                    connect(ln.substring(8).trim());
+                }
+                if (ln.startsWith("consent ")) {
+                    boolean share = ln.substring(8).trim().equals("share");
+                    com.namedrop.card.h3.Consent.set(share);
+                    emit("CONSENT", share ? "share" : "receive only");
+                }
                 if (ln.startsWith("sendfile ")) queueFile(ln.substring(9).trim());
                 if (ln.trim().equals("sendclear")) {
                     OUTGOING.clear();
                     emit("SEND", "queue cleared");
                 }
                 if (ln.startsWith("announce ")) {
+                    com.namedrop.card.h3.Consent.reset();   // a new bump (we are the card)
                     String u = ln.substring(9).trim();
                     if (announcer != null) announcer.switchTo(u);
                     if (NameDropReceiver.instance != null) NameDropReceiver.instance.setListener(u);

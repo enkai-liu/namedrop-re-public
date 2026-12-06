@@ -142,6 +142,10 @@ public final class NameDropSender {
             step = "/Exchange";
             NSDictionary ex = new NSDictionary();
             ex.put("TransferID", tidDict);
+            // Like an iPhone client: POST /Exchange only once our user has chosen (Consent).
+            // Receive Only = the TransferID alone (what the iPhone sends for it).
+            boolean share = Consent.awaitShare(s -> log.accept("SEND /Exchange: " + s));
+            if (share) {
             ex.put("FullName", fullName);
             // Same rule as the receiver: email if we have one, else the phone (NameDropReceiver.ourHandle).
             NSDictionary h = email != null && !email.isEmpty() ? null : NameDropReceiver.ourHandle();
@@ -154,6 +158,9 @@ public final class NameDropSender {
             if (h != null) ex.put("Handle", h);
             log.accept("SEND /Exchange our Handle " + (h == null ? "(none)" : h.toXMLPropertyList().replaceAll("\\s+", " ")));
             ex.put("VCardData", new NSData(vcard));
+            } else {
+                log.accept("SEND /Exchange WITHOUT our card (Receive Only)");
+            }
             // /Exchange waits on the iPhone user too (seen 2026-12-02: 24.4 s, against 30 s here), so the
             // same long timeout as /Ask.
             r = c.post("/Exchange", ex, askTimeoutMs);

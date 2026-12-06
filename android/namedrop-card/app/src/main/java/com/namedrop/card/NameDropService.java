@@ -190,9 +190,35 @@ public class NameDropService extends Service {
                 driver.apply("arm/frame changed");
             }
             if (overlay != null) overlay.tick();
+            watchObserve();
             main.postDelayed(this, overlay != null && overlay.isShowing() ? 150 : 1000);
         }
     };
+
+    // ---- diagnostic: observe mode while armed (2026-12-06) -------------------------------------
+    // One failed bump: the iPhone glowed, the Pixel saw no activation at all, "Hold closer to share",
+    // and a Stop/Start fixed it. Observe mode back ON by a path the module's guard does not catch
+    // would do exactly that (the card goes mute; arming forces it off). Unconfirmed: logcat had
+    // rolled over. So log every change of the real state, every 10 s, to the durable log.
+    private long lastObserveCheck;
+    private Boolean lastObserve;
+
+    private void watchObserve() {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastObserveCheck < 10_000 || !NameDropControl.isEngaged()) return;
+        lastObserveCheck = now;
+        try {
+            android.nfc.NfcAdapter a = android.nfc.NfcAdapter.getDefaultAdapter(this);
+            if (a == null) return;
+            boolean on = a.isObserveModeEnabled();
+            if (lastObserve == null || on != lastObserve) {
+                Probe.line("OBSERVE mode is " + (on ? "ON  << the card is MUTE (Hold closer to share)" : "off")
+                        + " while NameDrop is on" + (NameDropControl.isHooked() ? " (hook live)" : ""));
+                lastObserve = on;
+            }
+        } catch (Exception ignored) {
+        }
+    }
 
     void shutdown(String why) {
         if (stopping) return;

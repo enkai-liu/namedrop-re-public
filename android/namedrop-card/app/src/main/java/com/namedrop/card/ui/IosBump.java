@@ -59,6 +59,9 @@ public final class IosBump {
         /** The user tapped Save on their card. */
         void save(ContactCard theirs);
 
+        /** Share (true) or Receive Only (false): tell the Engine, which holds our /Exchange for it. */
+        default void onChoice(boolean share) { }
+
         /** An iPhone connected but no card came back within PEER_TIMEOUT_MS. */
         default void onPeerTimeout(IosBump b) {
             b.failed();
@@ -82,7 +85,7 @@ public final class IosBump {
     /** Backstop for sendWaitingSince: NameDropSender's 60 s /Exchange timeout plus connect time. */
     private static final long SEND_WAIT_CAP_MS = 75_000;
     /** An iPhone connected but no card arrived within this long: the exchange failed. */
-    static final long PEER_TIMEOUT_MS = 12_000;
+    static final long PEER_TIMEOUT_MS = 60_000;   // both users may take their time to tap (Consent waits 55 s)
 
     private final Source src;
     private final Stills stills;
@@ -91,6 +94,8 @@ public final class IosBump {
     private final com.namedrop.ui.NameDropView view;
 
     private boolean wasInSession, handshake, userChose, fizzled;
+    /** This bump: what we chose, and whether the iPhone's /Exchange came without a card (its Receive Only). */
+    private boolean shared, peerNoCard;
     private long bumpAt, lastSnapAt;
     private long lastHandshakes = -1, lastRedirects = -1;
     /** Their card, held until the user has tapped Receive Only / Share. */
@@ -123,8 +128,8 @@ public final class IosBump {
             // Their card is shown (with Done) only once both the tap and the card have happened.
             // The engine has already answered /Exchange with our card either way: the choice is
             // cosmetic for now.
-            @Override public void onShare() { chose(); }
-            @Override public void onReceiveOnly() { chose(); }
+            @Override public void onShare() { chose(true); }
+            @Override public void onReceiveOnly() { chose(false); }
             @Override public void onCancel() { view.dismiss(); }
             @Override public void onDone() { view.dismiss(); }
             @Override public void onSave() {
@@ -137,6 +142,7 @@ public final class IosBump {
                 handshake = false;
                 userChose = false;
                 theirsShown = null;
+                peerNoCard = false;
                 events.onDismissed();
             }
         });
@@ -163,10 +169,18 @@ public final class IosBump {
         awaitingCard = false;
     }
 
-    private void chose() {
+    private void chose(boolean share) {
         userChose = true;
+        shared = share;
+        events.onChoice(share);   // releases our held /Exchange, with or without our card
         if (theirsShown != null) view.onCardReceived(theirsShown);
+        else if (peerNoCard) finishNoCard();
         else view.onWaiting();
+    }
+
+    /** The iPhone chose Receive Only: nothing to show but how it ended. */
+    private void finishNoCard() {
+        view.onFinished(shared ? "Contact Shared" : "Nothing Shared");
     }
 
     static com.namedrop.ui.ContactCard iosCard(ContactCard c) {
@@ -212,6 +226,15 @@ public final class IosBump {
                     if (userChose) view.onCardReceived(theirsShown);
                 }
                 break;
+            case "NOCARD":
+                // The iPhone's /Exchange carried only a TransferID: its user chose Receive Only.
+                // The exchange is over: stop waiting (and keep the give-up timer off it).
+                peerNoCard = true;
+                awaitingCard = false;
+                sendWaitingSince = 0;
+                receivedAt = now;
+                if (bumpAt > 0 && userChose) finishNoCard();
+                break;
             case "SEND":
                 if (detail.startsWith("connecting")) sendWaitingSince = now;
                 // "done … exchange=200" comes ~40 ms BEFORE its RECEIVED: keep waiting until RECEIVED,
@@ -248,7 +271,8 @@ public final class IosBump {
             awaitingCard = false;
             events.onPeerTimeout(this);
         }
-        if (!contacts) {   // Files: no contact poster
+        if (!contacts) {   // Files: no contact poster, so nobody can choose: share, as before
+            if (newHandshake) events.onChoice(true);
             wasInSession = sess;
             return;
         }
@@ -259,6 +283,8 @@ public final class IosBump {
             bumpAt = now;
             handshake = false;
             fizzled = false;
+            peerNoCard = false;
+            userChose = false;
             events.onStarted();
             long at = src.lastActivationAt();
             long startAt = (src.cardActive() && at > 0 && now - at < 1000 ? at : now) - IOS_LEAD_MS;

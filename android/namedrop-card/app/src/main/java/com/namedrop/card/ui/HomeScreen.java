@@ -74,6 +74,8 @@ public final class HomeScreen extends FrameLayout {
         void pickPhoto();
         /** Open a document picker; the chosen files are queued to SEND on the next bump. */
         void pickFileToSend();
+        /** Share (true) / Receive Only (false) on the poster: to the Engine. */
+        default void consent(boolean share) { }
     }
 
     /**
@@ -114,6 +116,8 @@ public final class HomeScreen extends FrameLayout {
     private final TextView rowName, rowSub;
 
     private long peerAt, receivedAt, failAt;
+    /** The iPhone's /Exchange came without a card (it chose Receive Only). */
+    private long noCardAt;
     /** The NFC hook is blocked by a leftover Frida agent until the phone reboots (Engine HOOK_STUCK). */
     private boolean hookStuck;
 
@@ -320,6 +324,9 @@ public final class HomeScreen extends FrameLayout {
             @Override public void save(ContactCard theirs) {
                 saveToContacts(theirs);
             }
+            @Override public void onChoice(boolean share) {
+                host.consent(share);
+            }
             @Override public void onPeerTimeout(IosBump b) {
                 fail("The iPhone connected but no card came back. Bring the phones together again.");
             }
@@ -343,6 +350,10 @@ public final class HomeScreen extends FrameLayout {
                 if (kind == Mode.FILES) break;
                 peerAt = now;
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                break;
+            case "NOCARD":
+                noCardAt = now;
+                failAt = 0;
                 break;
             case "RECEIVED":
                 receivedAt = now;
@@ -495,6 +506,9 @@ public final class HomeScreen extends FrameLayout {
             String[] fs = filesStatus(on, st, sess, now);
             t = fs[0];
             s = fs[1];
+        } else if (noCardAt > 0 && now - noCardAt < SUCCESS_SHOW_MS && noCardAt > receivedAt) {
+            t = "Done";
+            s = "The iPhone chose Receive Only, so no card came back.";
         } else if (succeeded) {
             String n = theirs != null && !theirs.fullName().isEmpty() ? theirs.fullName() : "the iPhone";
             t = "Card exchanged";

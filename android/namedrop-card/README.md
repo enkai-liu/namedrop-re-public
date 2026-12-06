@@ -85,7 +85,8 @@ Start then logs `HOOK active rm-listen+gap (LSPosed module)` within a second.
    sheet makes it the *sender* of a file: see [Files](#files)).
 3. Bump the iPhone's top edge against the **middle of the Pixel's back**, where its NFC antenna is.
    Tap **Share** on the iPhone when NameDrop appears. The Pixel shows the iPhone's card; **Save to
-   Contacts** keeps it.
+   Contacts** keeps it. **Receive Only** works on either phone, as between two iPhones: the Pixel sends
+   its card only after you tap Share, and shows "Contact Shared" when the iPhone chose Receive Only.
 4. Bump again whenever you like. Exchanges back to back work.
 
 Keep **Quick Share closed** (split screen counts: Google Play services then takes the NFC card

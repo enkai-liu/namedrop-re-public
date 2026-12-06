@@ -323,6 +323,15 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
         swapTo(theirs, ContactCardView.Mode.RECEIVED, null);
     }
 
+    /**
+     * The exchange ended without a card to show (the other phone chose Receive Only): our card stays
+     * up with {@code message} and Done. Unlike onFailed, no cancel feedback.
+     */
+    public void onFinished(String message) {
+        if (!active) return;
+        card.show(current, ContactCardView.Mode.MESSAGE, message);
+    }
+
     @Override
     public void onFailed(String message) {
         if (!active) return;

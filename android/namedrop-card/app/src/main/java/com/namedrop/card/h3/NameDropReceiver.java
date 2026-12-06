@@ -202,17 +202,27 @@ public final class NameDropReceiver {
                 log("  *** RECEIVED CONTACT CARD over NameDrop: " + name + " (" + ((NSData) vc).length() + " B) ***");
                 java.util.function.BiConsumer<String, byte[]> cb = onCardReceived;
                 if (cb != null) cb.accept(name, ((NSData) vc).bytes());
+            } else {
+                // Only a TransferID: the iPhone's user chose Receive Only.
+                log("  *** /Exchange WITHOUT a card: the iPhone chose Receive Only ***");
+                Runnable nc = onNoCard;
+                if (nc != null) nc.run();
             }
             out = new NSDictionary();
             NSObject tid = rq != null ? rq.get("TransferID") : null;
             if (tid == null) { NSDictionary t = new NSDictionary(); t.put("id", ""); tid = t; }
             out.put("TransferID", tid);
-            out.put("FullName", ourName);
-            NSDictionary handle = ourHandle();
-            if (handle != null) out.put("Handle", handle);
-            log("  our Handle " + (handle == null ? "(none)" : handle.toXMLPropertyList().replaceAll("\\s+", " ")));
-            out.put("VCardData", new NSData(ourVcard));
-            log("  *** /Exchange -- answering 200 with our own card ***");
+            // Hold the reply until OUR user chooses (Consent); Receive Only = the TransferID alone.
+            if (Consent.awaitShare(s -> log("  /Exchange: " + s))) {
+                out.put("FullName", ourName);
+                NSDictionary handle = ourHandle();
+                if (handle != null) out.put("Handle", handle);
+                log("  our Handle " + (handle == null ? "(none)" : handle.toXMLPropertyList().replaceAll("\\s+", " ")));
+                out.put("VCardData", new NSData(ourVcard));
+                log("  *** /Exchange -- answering 200 with our own card ***");
+            } else {
+                log("  *** /Exchange -- answering 200 WITHOUT our card (Receive Only) ***");
+            }
         } else if (p.endsWith("discover")) {
             out = new NSDictionary();
             out.put("ReceiverMediaCapabilities", new NSData("{\"Version\": 1}".getBytes(StandardCharsets.UTF_8)));
@@ -351,6 +361,8 @@ public final class NameDropReceiver {
 
     /** Called with (sender's full name, vCard bytes) for every card received. The engine sets it. */
     public static volatile java.util.function.BiConsumer<String, byte[]> onCardReceived;
+    /** The iPhone's /Exchange carried no card (its user chose Receive Only). */
+    public static volatile Runnable onNoCard;
     /** Called with the peer address on every completed QUIC handshake. The engine sets it. */
     public static volatile java.util.function.Consumer<String> onPeerConnected;
 
@@ -408,7 +420,7 @@ public final class NameDropReceiver {
                 .withPort(port)
                 .withKeyStore(ks, "snap", pw, "secp256r1")
                 .withConfiguration(ServerConnectionConfig.builder()
-                        .maxIdleTimeoutInSeconds(30)
+                        .maxIdleTimeoutInSeconds(60)   // > Consent.WAIT_MS: /Exchange may wait on the user
                         .maxOpenPeerInitiatedBidirectionalStreams(50)
                         .maxOpenPeerInitiatedUnidirectionalStreams(10)
                         // AirDrop /Upload over h3: with Kwik's default windows a real iPhone sending a

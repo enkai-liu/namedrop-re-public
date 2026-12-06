@@ -48,6 +48,7 @@ final class BumpOverlay {
     private boolean noPermissionNoted;
     private WindowManager.LayoutParams lp;
     private int blurPx = -1;
+    private long lastHs = -1;
 
     /** The card and engine state, read the way MainActivity's HomeScreen.Host reads it. */
     static final IosBump.Source LIVE = new IosBump.Source() {
@@ -83,6 +84,10 @@ final class BumpOverlay {
 
             @Override public void onDismissed() {
                 detach();
+            }
+
+            @Override public void onChoice(boolean share) {
+                NameDropControl.sendLine("consent " + (share ? "share" : "receive"));
             }
 
             @Override public void save(ContactCard theirs) {
@@ -150,7 +155,15 @@ final class BumpOverlay {
 
     /** Every ~150 ms while showing, every 1 s idle, and at once on every card activation. */
     void tick() {
-        if (!attached && !wanted()) return;
+        long hs = LIVE.handshakeCount();
+        boolean newHs = lastHs >= 0 && hs != lastHs;
+        lastHs = hs;
+        if (!attached && !wanted()) {
+            // No poster anywhere (no overlay permission and our app is not on screen): nobody can
+            // choose, so share, as before, rather than leave the iPhone waiting 55 s for nothing.
+            if (newHs && !MainActivity.isVisible()) NameDropControl.sendLine("consent share");
+            return;
+        }
         ios.tick(contactsMode());
         if (pendingStill != null && SystemClock.uptimeMillis() - stillAskedAt > STILL_TIMEOUT_MS) {
             Probe.line("OVERLAY no still within " + STILL_TIMEOUT_MS + " ms: glow without one");
