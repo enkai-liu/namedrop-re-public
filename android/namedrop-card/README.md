@@ -81,7 +81,7 @@ Start then logs `HOOK active rm-listen+gap (LSPosed module)` within a second.
    the home screen, and bump. It runs from a foreground service ("NameDrop is on" notification, with
    **Stop**), only while the screen is on and unlocked, and comes back after a reboot. The bump
    animation plays over whatever is on screen.
-2. iPhone: unlocked, AirDrop set to **Everyone**, any screen **without a share sheet up** (a share
+2. iPhone: unlocked, AirDrop on **Contacts Only** (the default) or Everyone, any screen **without a share sheet up** (a share
    sheet makes it the *sender* of a file: see [Files](#files)).
 3. Bump the iPhone's top edge against the **middle of the Pixel's back**, where its NFC antenna is.
    Tap **Share** on the iPhone when NameDrop appears. The Pixel shows the iPhone's card; **Save to
