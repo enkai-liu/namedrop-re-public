@@ -15,6 +15,10 @@
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
         xmlns:tools="http://schemas.android.com/tools"
         tools:ignore="ProtectedPermissions" />
+    <!-- Always-on NameDrop (NameDropService): back on after a reboot, and the bump animation over
+         other apps (BumpOverlay, "Display over other apps"). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-feature
         android:name="android.hardware.nfc.hce"
         android:required="true" />
@@ -73,6 +77,37 @@
                 android:name="android.nfc.cardemulation.host_apdu_service"
                 android:resource="@xml/apduservice" />
         </service>
+
+        <!-- The NDEF Type 4 Tag AIDs, registered only for the answer_ndef control arm: disabled by
+             default (NdefTagService.setRegistered). -->
+        <service
+            android:name=".NdefTagService"
+            android:enabled="false"
+            android:exported="true"
+            android:permission="android.permission.BIND_NFC_SERVICE">
+            <intent-filter>
+                <action android:name="android.nfc.cardemulation.action.HOST_APDU_SERVICE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.nfc.cardemulation.host_apdu_service"
+                android:resource="@xml/apduservice_ndef" />
+        </service>
+
+        <!-- Always-on NameDrop: the engine, the background emit cycle and the overlay. -->
+        <service
+            android:name=".NameDropService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <receiver
+            android:name=".NameDropService$BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
 
         <!-- Lets a take be scripted from adb without rebuilding; see ModeReceiver
              for the exact adb command (an XML comment cannot contain a double

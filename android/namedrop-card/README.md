@@ -49,6 +49,16 @@ whenever you regenerate the identity, because the NFC half and the TLS half must
 Then on the phone, **Magisk → Superuser → allow "NameDrop Card"**. Magisk v31 does not prompt;
 without the grant, Start shows `SU_DENIED`.
 
+Two grants for always-on NameDrop (both over adb, no root; re-grant after an uninstall):
+
+```bash
+adb shell pm grant com.namedrop.card android.permission.WRITE_SECURE_SETTINGS   # NFC reader mode from the background
+adb shell appops set com.namedrop.card SYSTEM_ALERT_WINDOW allow                  # the bump animation over other apps
+```
+
+Without the first, NameDrop works only while the app is on screen; without the second, a bump in
+another app still exchanges cards, with a notification instead of the animation.
+
 **Recommended: run the NFC hook as an LSPosed module instead of through Frida.** The APK is also an
 LSPosed module carrying the same hook (Java + a small native library). Loaded at boot, it needs no
 attach (which can freeze the NFC service for seconds) and leaves no agent behind to get stuck; the
@@ -67,7 +77,10 @@ Start then logs `HOOK active rm-listen+gap (LSPosed module)` within a second.
 
 1. Open **NameDrop Card**, set your card with **Edit** (it needs a phone number or an email: an iPhone keeps only cards that carry one), and tap **Start NameDrop**. A few seconds
    later the NFC hook is in (`HOOK active rm-listen` in the log); bumps work before that too, just
-   less reliably.
+   less reliably. **NameDrop then stays on, like on an iPhone:** close the app, use any other app or
+   the home screen, and bump. It runs from a foreground service ("NameDrop is on" notification, with
+   **Stop**), only while the screen is on and unlocked, and comes back after a reboot. The bump
+   animation plays over whatever is on screen.
 2. iPhone: unlocked, AirDrop set to **Everyone**, any screen **without a share sheet up** (a share
    sheet makes it the *sender* of a file: see [Files](#files)).
 3. Bump the iPhone's top edge against the **middle of the Pixel's back**, where its NFC antenna is.
@@ -92,7 +105,9 @@ Both run over the same HTTP/3 `_asquic` connection as NameDrop (`/Hello`, `/Ask`
 
 ### Logs
 
-`adb logcat -s NDHCE`. A good bump in each direction:
+`adb logcat -s NDHCE`, or, for anything older than a minute (logcat's buffer is small), the app's
+own rolling log: `adb shell run-as com.namedrop.card cat files/logs/namedrop.log`. A good bump in
+each direction:
 
 ```
 iPhone reads us:   [SNAP] iOS pushed its ServerInfo … ANNOUNCING <uuid> … iOS RESUMED our session
@@ -115,6 +130,9 @@ a bump; read `nfcd`, `rapportd` and `sharingd` from the archive with `log show -
 | `HOOK failed: LSPosed module without its native half` | The module loaded but its native library did not: check the Vector log (`/data/adb/lspd/log/modules_*.log`) for `NDHOOK` lines. The app runs unhooked meanwhile. |
 | `HOOK failed … Operation was cancelled` | An earlier frida-inject was killed mid-script and left its agent loaded. **Reboot** the phone; don't kill the NFC service. |
 | Start fails with a `NullPointerException` from `IMoseyService.start` | The Wi-Fi hotspot is on. Turn it off. |
+| Works in the app, "Hold closer to share" from the home screen | Google Wallet keeps the NFC chip in observe mode when we are not on screen, and observe mode never answers. The LSPosed module refuses observe mode while NameDrop is on (`observe mode forced OFF at arm`); without the module, keep the app open. Reboot after updating the module. |
+| `NAMEDROP background reader mode` missing / NameDrop stops when you leave the app | `WRITE_SECURE_SETTINGS` is not granted (see Build and install). |
+| `LINK_DOWN` then `LINK_UP … (re-raised)` | The system dropped `mosey0`; the engine brings it back by itself in ~3 s. |
 | Only `D2760000850101` selects, never boop | iOS reads the Pixel as a plain tag. Check Quick Share is closed and you're bumping mid-body. |
 | ServerInfo label `com.apple.airdrop.sharesheet` (248 B) | The iPhone had a share sheet up: it sends a file instead of exchanging cards. |
 | Anything got worse after an update | Try without the activation guard: `adb shell su -c 'touch /data/local/tmp/namedrop/no-guard'`, then NameDrop off and on (`rm` the file to undo). |
@@ -183,6 +201,21 @@ Pixel emits and stays a card. It also carries an **activation guard**: the app r
 several times a second, and a re-arm landing just after an iPhone activates the card used to tear
 the handshake down; while an activation is live, the guard drops the app's re-arms at the binder
 entry (it never calls back into the NFC stack). Detaching the hook restores the stock code.
+
+**Always on (`NameDropService`).** A foreground service owns the engine and the emit cycle
+(`CycleDriver`). Reader mode normally belongs to a resumed Activity, but NfcService accepts it from
+the background from a caller holding `WRITE_SECURE_SETTINGS`, so `ReaderSlot` calls
+`INfcAdapter.setReaderMode` on the binder directly, with its own token and tag callback. Reader mode
+is cleared whenever the screen is off or locked: left set, it would turn off card emulation, Wallet
+included. The NFC Forum tag AIDs live in a separate service (`NdefTagService`) that is off by
+default, so a tag read in the background never opens an app chooser. The engine re-raises `mosey0`
+if the system drops it, and the announcer follows the new interface.
+
+**The animation over other apps (`BumpOverlay`).** The home screen's glow and contact poster, in an
+overlay window that exists only while a bump animates. An app can't read another app's pixels, so
+the glow starts live over the screen (light, dim, and the compositor's blur-behind), and a
+screenshot taken by the root engine fades in ~0.3 s later, under the blur, for the ripple at the
+pop. The state machine (`ui/IosBump`) is shared with the in-app home screen.
 
 **The QUIC/HTTP-3 stack on Android.** Kwik 0.12.1 + Agent15 4.0 + Flupke 0.9.4, with:
 - the EC key and cert loaded through a PKCS12 `KeyStore` (Agent15's PEM path is RSA-only);

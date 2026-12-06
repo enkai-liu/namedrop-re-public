@@ -24,7 +24,11 @@ final class NameDropShader {
             + "uniform float uRiseY;\n"   // rising glow: centre height, px (bottom -> top during the charge)
             + "uniform float uRiseA;\n"   // rising glow strength
             + "uniform float uRiseW;\n"   // rising glow half-width, px (small at the start, wide at the top)
-            + "uniform float uRiseH;\n"   // rising glow half-height, px
+            + "uniform float uRiseH;\n"
+            // 0 = no still yet: draw only the light and the dim, translucent over the live screen
+            // underneath (the window behind blurs it). 1 = the still, opaque, as before. In between:
+            // the still fading in (premultiplied mix), so the swap happens under the blur.
+            + "uniform float uHave;\n"   // rising glow half-height, px
             + "\n"
             + "float4 pick(float2 p) {\n"
             + "    p = clamp(p, float2(0.5), uRes - float2(0.5));\n"
@@ -66,21 +70,25 @@ final class NameDropShader {
             + "\n"
             + "    col *= (1.0 - uDim);\n"
             + "    float3 rim = 0.5 + 0.5 * cos(6.2832 * (x * 0.35 + float3(0.0, 0.33, 0.67)));\n"
-            + "    col += rim * prof * 0.18;\n"
             + "    float inside = 1.0 - smoothstep(uRingR - 3.0 * w, uRingR, dist);\n"
-            + "    col += float3(1.0, 0.97, 0.92) * uRingA * 0.22 * inside;\n"
+            + "    float3 light = rim * prof * 0.18 + float3(1.0, 0.97, 0.92) * uRingA * 0.22 * inside;\n"
             + "\n"
             // The warm glow that climbs from the bottom edge during the charge; the pop fires when
             // it reaches the top (reference recording, 2026-11-25).
             + "    float ry = (xy.y - uRiseY) / max(uRiseH, 1.0);\n"
             + "    float rx = (xy.x - uRes.x * 0.5) / max(uRiseW, 1.0);\n"
             + "    float rise = uRiseA * exp(-ry * ry - rx * rx);\n"
-            + "    col += float3(1.0, 0.62, 0.32) * rise * 0.55;\n"
+            + "    light += float3(1.0, 0.62, 0.32) * rise * 0.55;\n"
             + "    float halo = uGlow * exp(-dist / (uRes.y * 0.20));\n"
-            + "    col += float3(1.0, 0.95, 0.85) * halo * 0.9;\n"
+            + "    light += float3(1.0, 0.95, 0.85) * halo * 0.9;\n"
             + "    float dr = max(uDomeR, 1.0);\n"
             + "    float dome = uDomeA * (1.0 - smoothstep(dr * 0.72, dr, dist));\n"
-            + "    col = mix(col, float3(1.0), dome);\n"
-            + "    return half4(half3(clamp(col, 0.0, 1.0)), 1.0);\n"
+            + "    float4 full = float4(mix(clamp(col + light, 0.0, 1.0), float3(1.0), dome), 1.0);\n"
+            + "    if (uHave >= 1.0) return half4(full);\n"
+            // Live: black at uDim over the screen, light added on top (premultiplied), dome opaque.
+            + "    float3 lc = clamp(light, 0.0, 1.0);\n"
+            + "    float la = clamp(uDim + max(lc.r, max(lc.g, lc.b)), 0.0, 1.0);\n"
+            + "    float4 live = float4(mix(lc, float3(1.0), dome), mix(la, 1.0, dome));\n"
+            + "    return half4(mix(live, full, clamp(uHave, 0.0, 1.0)));\n"
             + "}\n";
 }

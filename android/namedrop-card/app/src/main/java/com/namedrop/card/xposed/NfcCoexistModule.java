@@ -32,6 +32,14 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  *     frame of any kind, the default 6A01CF0000 included) and host routing ON, so an iPhone's reader can
  *     poll us. Without it the app must keep our field up, and "Hold closer to share" comes back.
  *
+ *  4. OBSERVE MODE OFF while armed (2026-12-06, always-on). Google Wallet (TapAndPay) keeps the NFCC
+ *     in observe mode whenever it is the default service, re-setting it on an alarm every few seconds
+ *     (setShouldDefaultToObserveModeForService -> setObserveMode). In observe mode the NFCC answers
+ *     nothing, so in the background our card was mute and the iPhone's reader showed "Hold closer to
+ *     share"; in the app we are the preferred service and switch it off ourselves. While armed, every
+ *     NfcService.setObserveModeInternal(true, ...) becomes (false, ...), and arming turns it off once.
+ *     Wallet then answers a terminal without observe mode, as phones did before Android 15.
+ *
  * Status goes to logcat tag NDHOOK (root/Engine reads it): "armed", "disarmed", "rewrite ok"
  * (listening kept), "rewrite NO-SUPPRESS" (native half did not fire: treat the hook as failed),
  * "gap n=". The "loaded" and "armed" lines carry {@link #CAPS}: the Engine tells the app the gap is
@@ -42,7 +50,7 @@ public final class NfcCoexistModule implements IXposedHookLoadPackage {
     static final String NFC_PKG = "com.google.android.nfc";
     static final String TAG = "NDHOOK";
     /** Capabilities, logged on load and on arm. Keep "caps: gap" in step with root/Engine. */
-    static final String CAPS = "caps: gap";
+    static final String CAPS = "caps: gap, observe-off";
     /** The app's listen-only gap marker, "NDGAP\0" (EcpEmitter.GAP_ANNOTATION_HEX, the Frida hook's GAP_HEX). */
     static final byte[] GAP = {0x4e, 0x44, 0x47, 0x41, 0x50, 0x00};
 
@@ -55,7 +63,26 @@ public final class NfcCoexistModule implements IXposedHookLoadPackage {
 
     private static boolean libLoaded;
     private static volatile boolean armed;
-    private static long rewrites, noSuppress, gaps, relistens;
+    private static long rewrites, noSuppress, gaps, relistens, observeRefused;
+    private static Class<?> nfcServiceClass;
+
+    /** At arm: observe mode may already be on (Wallet's last alarm). Off NFC's thread: no lock games. */
+    private static void observeOffOnce() {
+        Class<?> svc = nfcServiceClass;
+        if (svc == null) return;
+        Thread t = new Thread(() -> {
+            try {
+                Thread.sleep(200);
+                Object s = XposedHelpers.getStaticObjectField(svc, "sService");
+                Object r = XposedHelpers.callMethod(s, "setObserveModeInternal", false, 1027, NFC_PKG, 0);
+                log("observe mode forced OFF at arm -> " + r);
+            } catch (Throwable e) {
+                log("observe off at arm FAILED: " + e);
+            }
+        }, "nd-observe-off");
+        t.setDaemon(true);
+        t.start();
+    }
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lp) {
@@ -77,6 +104,18 @@ public final class NfcCoexistModule implements IXposedHookLoadPackage {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
                     rewrite(p, doEnable);
+                }
+            });
+            Class<?> svc = XposedHelpers.findClass("com.android.nfc.NfcService", cl);
+            nfcServiceClass = svc;
+            XposedHelpers.findAndHookMethod(svc, "setObserveModeInternal",
+                    boolean.class, int.class, String.class, int.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam p) {
+                    if (!libLoaded || !(Boolean) p.args[0] || !nativeEnabled()) return;
+                    p.args[0] = false;
+                    if (++observeRefused == 1 || observeRefused % 20 == 0)
+                        log("observe ON refused n=" + observeRefused + " (uid " + p.args[1] + " " + p.args[2] + ")");
                 }
             });
             log("loaded: enableDiscovery hooked, native lib " + (libLoaded ? "loaded" : "MISSING")
@@ -136,7 +175,8 @@ public final class NfcCoexistModule implements IXposedHookLoadPackage {
             // Counts per run: the Engine waits for THIS run's first "rewrite ok". Static counters
             // kept from the last run meant a Stop -> Start logged nothing until n=250, and the
             // Engine gave up (2026-12-02 22:32).
-            rewrites = noSuppress = gaps = relistens = 0;
+            rewrites = noSuppress = gaps = relistens = observeRefused = 0;
+            if (on) observeOffOnce();
             log(on ? "armed (debug.namedrop.hook=1), native " + (nativeInstalled() ? "ok" : "NOT hooked") + ", " + CAPS
                    : "disarmed (debug.namedrop.hook!=1)");
         }

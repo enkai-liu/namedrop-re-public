@@ -61,31 +61,10 @@
         <aid-filter android:name="F04E414D4544524F50" />
     </aid-group>
 
-    <!-- The NDEF Type 4 Tag application, added 2026-08-05 because this is what a
-         bumping iPhone ACTUALLY asks our card for.
-
-         Measured from dumpsys nfc's event log, which sees SELECTs that never
-         reach a HostApduService:
-
-           host_card_emulation_state_change { enable: true technology: 1 }
-           ce_unroutable_aid { aid: "D2760000850101" }   NDEF Type 4 v2.0
-           ce_unroutable_aid { aid: "D2760000850100" }   NDEF Type 4 v1.0
-           host_card_emulation_state_change { enable: false technology: 1 }
-
-         ~30 ms, five times over, and never once A000000858044F0100. So iOS does
-         select a non-Apple ISO-DEP card - it just runs generic Background Tag
-         Reading against it rather than the NameDrop applet. Unroutable AIDs are
-         rejected below the app layer, which is why our APDU log was empty while
-         this was happening.
-
-         Claiming them turns a 30 ms invisible exchange into a full APDU trace,
-         and lets us answer instead of being dropped. -->
-    <aid-group
-        android:category="other"
-        android:description="@string/aid_desc">
-        <aid-filter android:name="D2760000850101" />
-        <aid-filter android:name="D2760000850100" />
-    </aid-group>
+    <!-- The NDEF Type 4 Tag group MOVED to apduservice_ndef.xml (NdefTagService, 2026-12-06): with
+         two claimants and no preferred service, an NDEF SELECT opens an app chooser, and in the
+         background (always-on) we are never the preferred service. Unregistered, the framework
+         itself refuses NDEF with 6A82, the same bytes answer_ndef=false sends. -->
 
     <!-- Polling-loop filters REMOVED 2026-08-05. A registered pattern is claimed
          by the NFCC and reported to nobody: with these declared, a parallel

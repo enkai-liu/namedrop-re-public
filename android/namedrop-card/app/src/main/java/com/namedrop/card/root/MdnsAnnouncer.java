@@ -166,9 +166,21 @@ final class MdnsAnnouncer extends Thread {
             Os.setsockoptInt(fd, OsConstants.IPPROTO_IPV6, OsConstants.IPV6_MULTICAST_HOPS, 255);
             Os.bind(fd, InetAddress.getByName("::"), 5353);
             Inet6Address group = Inet6Address.getByAddress(null, InetAddress.getByName("ff02::fb").getAddress(), ni);
+            int ifindex = ni.getIndex();
             while (running) {
                 ni = NetworkInterface.getByName(ifname);
                 byte[] ll = ni == null ? null : linkLocal(ni);
+                // The Engine re-raises a dropped mosey0 (relink): that is a NEW interface with a new
+                // index. The socket's multicast interface and the group's scope were pinned to the old
+                // one, so every announcement went nowhere, silently, until a Stop/Start (2026-12-06).
+                if (ni != null && ni.getIndex() != ifindex) {
+                    Os.setsockoptInt(fd, OsConstants.IPPROTO_IPV6, OsConstants.IPV6_MULTICAST_IF, ni.getIndex());
+                    group = Inet6Address.getByAddress(null, InetAddress.getByName("ff02::fb").getAddress(), ni);
+                    Engine.emit("ANNOUNCER", ifname + " is a new interface (index " + ifindex + " -> " + ni.getIndex()
+                            + "): re-pointed");
+                    ifindex = ni.getIndex();
+                    lastLl = null;   // re-log ANNOUNCING with the new address
+                }
                 String sw = pending;
                 if (sw != null) {
                     pending = null;

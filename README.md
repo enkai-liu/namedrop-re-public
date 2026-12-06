@@ -3,7 +3,8 @@
 An implementation of Apple's NameDrop protocol. Tap an iPhone against a Proxmark3 or an
 Android phone, receive the iPhone's contact card over QUIC, and send one back. On a rooted
 Pixel 9 the whole exchange runs on the phone alone, in both directions, from one button, and the
-same bump can send or receive files (NFC-initiated AirDrop).
+same bump can send or receive files (NFC-initiated AirDrop). Once started, NameDrop stays on like on
+an iPhone: bump from the home screen or any app, and the animation plays over whatever is on screen.
 
 https://github.com/user-attachments/assets/15ed99de-e87d-4f65-9167-f80e8ceb8592
 

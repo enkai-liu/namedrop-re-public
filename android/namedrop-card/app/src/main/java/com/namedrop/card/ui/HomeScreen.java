@@ -51,7 +51,7 @@ import java.util.ArrayList;
  * long-press on the wordmark away.
  */
 public final class HomeScreen extends FrameLayout {
-    public interface Host {
+    public interface Host extends IosBump.Source {
         boolean isEngaged();
         String engineState();
         /** A NameDrop bump (SNAP) is in flight. Never true for a plain tag read. */
@@ -126,11 +126,8 @@ public final class HomeScreen extends FrameLayout {
     /** An /Ask with no file after this long: the transfer stalled or was cancelled. */
     private static final long FILE_TIMEOUT_MS = 45_000;
 
-    // ---- the iOS look (namedrop-ui's NameDropView) ----
-    private com.namedrop.ui.NameDropView iosView;
-    private boolean iosWasInSession, iosHandshake, iosUserChose;
-    /** The glow for this attempt is sinking (NameDrop broke off before the handshake). */
-    private boolean iosFizzled;
+    // ---- the iOS look (namedrop-ui's NameDropView), driven by IosBump ----
+    private IosBump ios;
     /**
      * A ready still of the home screen, refreshed about once a second while waiting, so a bump
      * starts the glow at once instead of after a PixelCopy. Handed to the overlay on a bump.
@@ -139,42 +136,6 @@ public final class HomeScreen extends FrameLayout {
     private long iosStillAt;
     private boolean iosStillPending;
     private static final long IOS_STILL_EVERY_MS = 1000;
-    /**
-     * The iPhone glows on hearing our NameDrop frame, then activates us ~165–195 ms later (run 3,
-     * 2026-11-29); our first sign of it is that activation. Start our charge this far back to match.
-     */
-    private static final long IOS_LEAD_MS = 180;
-    /** A SNAP attempt counts as broken off once no SNAP state has been live for this long. */
-    private static final long IOS_FIZZLE_GRACE_MS = 300;
-    private long iosLastSnapAt;
-    private long iosLastHandshakes = -1, iosLastRedirects = -1;
-    /**
-     * The resume lands this long after the redirect, in both roles: card 0.93 / 1.10 s, reader
-     * 1.17 / 1.11 s (2026-11-29 18:50). The glow is aimed to arrive just under the top then.
-     */
-    private static final long REDIRECT_TO_HANDSHAKE_MS = 1050;
-    /** Their card, held until the user has tapped Receive Only / Share. */
-    private com.namedrop.ui.ContactCard iosTheirs;
-
-    private void iosChose() {
-        iosUserChose = true;
-        if (iosTheirs != null) iosView.onCardReceived(iosTheirs);
-        else iosView.onWaiting();
-    }
-    /** When the overlay started on a bump; 0 = not running. */
-    private long iosBumpAt;
-    /**
-     * We are the sender (our reader caught the iPhone) and our /Ask or /Exchange is waiting on the
-     * iPhone, which holds the reply until its user taps Share. That can take far longer than
-     * IOS_GIVE_UP_MS (24.4 s on 2026-12-02: we showed "Sharing Cancelled", then the card landed).
-     * While it is set we wait for the engine's own outcome (NameDropSender times out at 60 s).
-     */
-    private long sendWaitingSince;
-    /** No QUIC within this long after the bump: the iPhone never tapped Share (or gave up). */
-    private static final long IOS_GIVE_UP_MS = 20_000;
-    /** Backstop for sendWaitingSince: NameDropSender's 60 s /Exchange timeout plus connect time. */
-    private static final long SEND_WAIT_CAP_MS = 75_000;
-    private boolean awaitingCard;
     private String failWhy = "";
     private String shownTitle = "", shownSub = "";
 
@@ -341,36 +302,29 @@ public final class HomeScreen extends FrameLayout {
         pressable(primary);
         col.addView(primary, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(58)));
 
-        // The iOS look: the namedrop-ui overlay, topmost, INVISIBLE until a bump starts it.
-        iosView = new com.namedrop.ui.NameDropView(a);
-        // The charge clock starts at the boop SELECT minus IOS_LEAD_MS, and the SNAP resume lands
-        // ~1.0 s after that SELECT (1.01 / 1.04 s, 2026-11-28), i.e. ~1.2 s into the charge. The glow
-        // never tops out before the handshake (NameDropView.approach): it slows near the top, and the
-        // handshake (pushed from the HCE service the moment the resume arrives) finishes the climb
-        // and pops on arrival. 0.9 s left it waiting at the top ~0.5 s (user, 2026-11-29).
-        iosView.setChargeSeconds(1.15f);
-        iosView.setListener(new com.namedrop.ui.NameDropUi.Listener() {
-            // As on an iPhone: the poster asks Receive Only / Share and keeps asking until tapped.
-            // Their card is shown (with Done) only once both the tap and the card have happened.
-            // The engine has already answered /Exchange with our card either way: the choice is
-            // cosmetic for now.
-            @Override public void onShare() { iosChose(); }
-            @Override public void onReceiveOnly() { iosChose(); }
-            @Override public void onCancel() { iosView.dismiss(); }
-            @Override public void onDone() { iosView.dismiss(); }
-            @Override public void onSave() {
-                if (theirs != null) saveToContacts(theirs);
-                iosView.dismiss();
+        // The iOS look: the namedrop-ui overlay, topmost, INVISIBLE until a bump starts it. Its state
+        // machine (IosBump) is shared with the always-on overlay that plays it over other apps.
+        ios = new IosBump(a, h, new IosBump.Stills() {
+            @Override public android.graphics.Bitmap ready() {
+                android.graphics.Bitmap b = iosStill;
+                iosStill = null;   // the overlay owns it now; a fresh one is taken once it is done
+                return b;
             }
-            @Override public void onDismissed() {
-                iosBumpAt = 0;
-                iosFizzled = false;
-                iosHandshake = false;
-                iosUserChose = false;
-                iosTheirs = null;
+            @Override public void capture(java.util.function.Consumer<android.graphics.Bitmap> done) {
+                captureStill(done);
+            }
+            @Override public void keepFresh(long now) {
+                refreshIosStill(now);
+            }
+        }, () -> me, new IosBump.Events() {
+            @Override public void save(ContactCard theirs) {
+                saveToContacts(theirs);
+            }
+            @Override public void onPeerTimeout(IosBump b) {
+                fail("The iPhone connected but no card came back. Bring the phones together again.");
             }
         });
-        addView(iosView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        addView(ios.view(), new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         applyMode();
         refreshMyCard();
@@ -381,38 +335,20 @@ public final class HomeScreen extends FrameLayout {
 
     public void onEngineEvent(String tag, String detail) {
         long now = SystemClock.uptimeMillis();
+        ios.onEngineEvent(tag, detail, kind == Mode.CONTACTS);
         switch (tag) {
             case "PEER":
                 // Files: the iPhone connecting is the start of a send, not a card exchange. Don't
                 // wait for a card (that would fail the take after PEER_TIMEOUT_MS).
                 if (kind == Mode.FILES) break;
                 peerAt = now;
-                awaitingCard = true;
-                if (iosBumpAt > 0 && !iosHandshake) {
-                    iosHandshake = true;   // the iPhone connected: the handshake is certainly over
-                    iosView.onHandshakeComplete();
-                }
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 break;
             case "RECEIVED":
-                awaitingCard = false;
-                sendWaitingSince = 0;
                 receivedAt = now;
                 failAt = 0;
                 theirs = readLastCard();
                 performHapticFeedback(HapticFeedbackConstants.CONFIRM);
-                if (iosBumpAt > 0 && theirs != null) {
-                    iosTheirs = iosCard(theirs);
-                    if (iosUserChose) iosView.onCardReceived(iosTheirs);
-                }
-                break;
-            case "SEND":
-                if (detail.startsWith("connecting")) sendWaitingSince = now;
-                // "done … exchange=200" comes ~40 ms BEFORE its RECEIVED: keep waiting until RECEIVED,
-                // or the give-up fires in that gap (2026-12-02 22:32:57, "Sharing Cancelled" with the
-                // card already in). Any other outcome ends the wait.
-                else if (detail.startsWith("failed")
-                        || (detail.startsWith("done") && !detail.contains("exchange=200"))) sendWaitingSince = 0;
                 break;
             case "ASK":
                 // The iPhone asked to send (auto-accepted by the engine). Files follow on /Upload.
@@ -468,10 +404,10 @@ public final class HomeScreen extends FrameLayout {
                 break;
             case "ERROR":
             case "SU_DENIED":
-            case "LINK_DOWN":
+                // LINK_DOWN is not a failure any more: the Engine re-raises the link itself (render()
+                // shows "Reconnecting…" meanwhile).
                 fail(tag.equals("SU_DENIED")
                         ? "Grant root to this app in Magisk → Superuser, then try again."
-                        : tag.equals("LINK_DOWN") ? "The wireless link dropped. Stop and start again."
                         : "The engine stopped: " + shorten(detail));
                 break;
             default:
@@ -529,11 +465,10 @@ public final class HomeScreen extends FrameLayout {
     private void fail(String why) {
         failAt = SystemClock.uptimeMillis();
         failWhy = why;
-        awaitingCard = false;
         performHapticFeedback(HapticFeedbackConstants.REJECT);
         shake(centerAvatar);
         android.util.Log.i("NameDropUi", "fail: " + why);
-        if (iosView.isActive()) iosView.onFailed("Sharing Failed");
+        ios.failed();
     }
 
     private void render() {
@@ -541,16 +476,12 @@ public final class HomeScreen extends FrameLayout {
         boolean on = host.isEngaged();
         String st = host.engineState();
         boolean sess = on && host.iPhoneInSession();
-        driveIos(sess, now);
+        ios.tick(kind == Mode.CONTACTS);
 
         // Files: an /Ask that never produced a file (cancelled on the iPhone, or the upload stalled).
         if (kind == Mode.FILES && askAt > 0 && fileAt < askAt && now - askAt > FILE_TIMEOUT_MS) {
             askAt = 0;
             fail("The iPhone started sending but no file arrived. Try again with a smaller file.");
-        }
-        // An iPhone connected but no card arrived: the exchange failed (declined, or "Error sharing").
-        if (awaitingCard && now - peerAt > PEER_TIMEOUT_MS) {
-            fail("The iPhone connected but no card came back. Bring the phones together again.");
         }
 
         String t, s;
@@ -575,10 +506,13 @@ public final class HomeScreen extends FrameLayout {
         } else if ("STARTING".equals(st)) {
             t = "Getting ready…";
             s = "Bringing up the wireless link.";
+        } else if ("LINK_DOWN".equals(st)) {
+            t = "Reconnecting…";
+            s = "The wireless link dropped; bringing it back.";
         } else if ("STOPPING".equals(st)) {
             t = "Stopping…";
             s = "";
-        } else if (awaitingCard) {
+        } else if (ios.awaitingCard()) {
             t = "Exchanging cards…";
             s = "Tap Share on the iPhone.";
         } else if (sess) {
@@ -642,7 +576,7 @@ public final class HomeScreen extends FrameLayout {
         kind = m;
         prefs.edit().putString("mode", m == Mode.FILES ? "files" : "contacts").apply();
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-        awaitingCard = false;
+        ios.clearAwaiting();
         applyMode();
         render();
     }
@@ -654,7 +588,7 @@ public final class HomeScreen extends FrameLayout {
         cardRow.setVisibility(files ? GONE : VISIBLE);
         fileRow.setVisibility(files ? VISIBLE : GONE);
         sendRow.setVisibility(files ? VISIBLE : GONE);
-        if (files && iosView.isActive()) iosView.dismiss();
+        if (files && ios.view().isActive()) ios.view().dismiss();
         refreshFileRow();
         refreshSendRow();
     }
@@ -801,10 +735,6 @@ public final class HomeScreen extends FrameLayout {
         }
     }
 
-    private static com.namedrop.ui.ContactCard iosCard(ContactCard c) {
-        String line = !c.phone.isEmpty() ? c.phone : !c.email.isEmpty() ? c.email : null;
-        return new com.namedrop.ui.ContactCard(c.fullName(), line, c.photo());
-    }
 
     /**
      * Drive the overlay from what the card and engine report:
@@ -824,7 +754,7 @@ public final class HomeScreen extends FrameLayout {
 
     /** Keep {@link #iosStill} fresh while nothing is animating. */
     private void refreshIosStill(long now) {
-        if (iosStillPending || iosView.isActive() || getWidth() == 0) return;
+        if (iosStillPending || ios.isActive() || getWidth() == 0) return;
         if (iosStill != null && now - iosStillAt < IOS_STILL_EVERY_MS) return;
         iosStillPending = true;
         // Copy into the same bitmap each second (~10 MB at full size): no allocation churn.
@@ -835,74 +765,6 @@ public final class HomeScreen extends FrameLayout {
             iosStill = b;
             iosStillAt = SystemClock.uptimeMillis();
         });
-    }
-
-    private void driveIos(boolean sess, long now) {
-        long rd = host.redirectCount();
-        boolean newRedirect = iosLastRedirects >= 0 && rd != iosLastRedirects;
-        iosLastRedirects = rd;
-        long hs = host.handshakeCount();
-        boolean newHandshake = iosLastHandshakes >= 0 && hs != iosLastHandshakes;
-        iosLastHandshakes = hs;
-        if (kind == Mode.FILES) {   // Files: no contact poster
-            iosWasInSession = sess;
-            return;
-        }
-        if (sess) iosLastSnapAt = now;
-        // Glow only when NameDrop itself starts: the iPhone's boop SELECT, or our reader catching an
-        // iPhone. NOT on a plain tag read: there the iPhone does not glow at all (user, 2026-11-29,
-        // 19:02:40 / :45), so a Pixel glow on it was ours alone (the "stuck in the middle").
-        if (sess && !iosView.isActive() && iosBumpAt == 0) {
-            iosBumpAt = now;
-            iosHandshake = false;
-            iosFizzled = false;
-            long at = host.lastActivationAt();
-            long startAt = (host.cardActive() && at > 0 && now - at < 1000 ? at : now) - IOS_LEAD_MS;
-            if (iosStill != null) {
-                // The fast path: a still is ready, so the glow starts this frame.
-                android.graphics.Bitmap still = iosStill;
-                iosStill = null;   // the overlay owns it now; a fresh one is taken once it is done
-                iosView.onBumpStarted(still, iosCard(me), startAt);
-            } else {
-                captureStill(still -> {
-                    if (iosBumpAt == 0) return;
-                    iosView.onBumpStarted(still, iosCard(me), startAt);
-                    // The handshake may have landed, or the attempt broken off, while the copy was in flight.
-                    if (iosHandshake) iosView.onHandshakeComplete();
-                    else if (iosFizzled) iosView.onBumpFizzled();
-                });
-            }
-        } else if (sess && iosBumpAt > 0 && iosFizzled && !iosHandshake) {
-            // A new SNAP attempt while the last one's glow is sinking: carry on from where it is.
-            iosFizzled = false;
-            iosView.onBumpContinued();
-        }
-        if (newHandshake && iosBumpAt > 0 && !iosHandshake) {
-            // The resume itself (or our reader's RESUMED), pushed from the HCE service at once.
-            iosHandshake = true;
-            iosFizzled = false;
-            iosView.onBumpContinued();   // no-op unless it was sinking
-            iosView.onHandshakeComplete();
-        }
-        if (newRedirect && iosBumpAt > 0 && !iosHandshake)
-            iosView.expectHandshakeAt(host.lastRedirectAt() + REDIRECT_TO_HANDSHAKE_MS);
-        // NameDrop started but broke off before the handshake (the session and its resume hold are
-        // over): the partial glow, as on the iPhone. It used to POP here, as if it had succeeded.
-        if (iosBumpAt > 0 && !iosHandshake && !iosFizzled && !sess && now - iosLastSnapAt > IOS_FIZZLE_GRACE_MS) {
-            iosFizzled = true;
-            iosView.onBumpFizzled();
-        }
-        if (host.isEngaged() && iosBumpAt == 0) refreshIosStill(now);
-        boolean senderWaiting = sendWaitingSince > 0 && now - sendWaitingSince < SEND_WAIT_CAP_MS;
-        if (iosView.isActive() && iosBumpAt > 0 && !awaitingCard && !senderWaiting && receivedAt < iosBumpAt
-                && now - iosBumpAt > IOS_GIVE_UP_MS) {
-            android.util.Log.i("NameDropUi", "gave up: " + (now - iosBumpAt) + " ms after the bump, no card"
-                    + " (sendWaitingSince=" + (sendWaitingSince > 0 ? (now - sendWaitingSince) + " ms ago" : "none")
-                    + ", userChose=" + iosUserChose + ")");
-            iosBumpAt = 0;
-            iosView.onFailed("Sharing Cancelled");
-        }
-        iosWasInSession = sess;
     }
 
     private void setStatus(String t, String s) {
@@ -1186,6 +1048,14 @@ public final class HomeScreen extends FrameLayout {
 
     /** Opens the system "new contact" screen pre-filled with their card; the user confirms there. */
     private void saveToContacts(ContactCard c) {
+        try {
+            act.startActivity(saveIntent(c));
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** The system "new contact" screen, pre-filled with their card (also used by the overlay). */
+    public static Intent saveIntent(ContactCard c) {
         Intent i = new Intent(ContactsContract.Intents.Insert.ACTION);
         i.setType(ContactsContract.RawContacts.CONTENT_TYPE);
         i.putExtra(ContactsContract.Intents.Insert.NAME, c.fullName());
@@ -1201,10 +1071,7 @@ public final class HomeScreen extends FrameLayout {
             data.add(p);
             i.putParcelableArrayListExtra(ContactsContract.Intents.Insert.DATA, data);
         }
-        try {
-            act.startActivity(i);
-        } catch (Exception ignored) {
-        }
+        return i;
     }
 
     // ---- little helpers --------------------------------------------------------------------

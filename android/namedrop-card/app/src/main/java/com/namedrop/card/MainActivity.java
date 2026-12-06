@@ -215,6 +215,9 @@ public class MainActivity extends Activity {
         // finding out afterwards that the run was void.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         Probe.line("ACTIVITY onCreate");
+        NameDropService.LISTENERS.add(engineListener);
+        // NameDrop was left on (always-on): make sure its service is up, e.g. after an app update.
+        if (NameDropService.isWanted(this) && !NameDropService.isRunning()) NameDropService.start(this);
         registerPollingFilters();
     }
 
@@ -230,12 +233,7 @@ public class MainActivity extends Activity {
         nameDropButton.setTextSize(18);
         nameDropButton.setAllCaps(false);
         nameDropButton.setOnClickListener(v -> {
-            if (NameDropControl.isEngaged()) {
-                NameDropControl.disengage(this);
-            } else {
-                NameDropControl.engage(this, engineListener);
-                restartCycleForStart();
-            }
+            toggleNameDrop();
             refreshNameDrop();
         });
         nameDropButton.setLayoutParams(new LinearLayout.LayoutParams(
@@ -328,12 +326,7 @@ public class MainActivity extends Activity {
         @Override public long lastRedirectAt() { return NameDropHceService.lastRedirectAt(); }
         @Override public java.io.File lastCardFile() { return NameDropControl.getLastCardFile(); }
         @Override public void toggleNameDrop() {
-            if (NameDropControl.isEngaged()) {
-                NameDropControl.disengage(MainActivity.this);
-            } else {
-                NameDropControl.engage(MainActivity.this, engineListener);
-                restartCycleForStart();
-            }
+            MainActivity.this.toggleNameDrop();
             refreshNameDrop();
         }
         @Override public void cardChanged() { NameDropControl.cardChanged(); }
@@ -550,9 +543,23 @@ public class MainActivity extends Activity {
         armedSummary = sb.toString();
     }
 
+    private static volatile boolean visible;
+
+    /** Our Activity is resumed: the overlay stays out of the way (HomeScreen animates the bump). */
+    static boolean isVisible() {
+        return visible;
+    }
+
+    @Override
+    protected void onDestroy() {
+        NameDropService.LISTENERS.remove(engineListener);
+        super.onDestroy();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        visible = true;
         if (cardEmulation != null) {
             try {
                 boolean ok = cardEmulation.setPreferredService(this, serviceComponent);
@@ -630,190 +637,63 @@ public class MainActivity extends Activity {
                 + "   << something readable is in the field; move it away for a clean take");
     }
 
-    /**
-     * The CYCLE duty cycle: emit for cycleOnMs, then drop reader mode for cycleOffMs.
-     *
-     * The OFF half is the load-bearing one and it is not a power saving measure: a held reader
-     * field suppresses a nearby phone's own polling (measured -- an iPhone's polling collapsed
-     * across every class at once under a continuous field), and a phone that is not polling cannot
-     * select us. Dropping reader mode also restores HCE host routing, so the OFF window is exactly
-     * when we are a card. Same shape as firmware/hf_namedrop.c.
-     */
-    private boolean cyclePhaseOn = false;
     private long fgDispatchArms = 0;
 
     /**
-     * The COEXIST arm's re-arm: no OFF phase -- reader mode (flags 0x1000) stays installed and HCE
-     * host routing stays on, so we are a card the whole time. Re-applying is only to re-trigger the
-     * annotation burst. Same deferral rule as CYCLE: a reconfiguration mid-ISO-DEP is the
-     * unattributable LINK_LOSS case.
+     * The emit cycle while this Activity owns reader mode (the probe arms, or NameDrop when the
+     * background slot is unavailable). When NameDropService drives the cycle from the background
+     * (always-on), this one stays idle and the Activity never touches reader mode: it is one global
+     * slot, and our own disable would clear the service's burst. The cycle itself: CycleDriver.
      */
-    private final Runnable coexistTick = new Runnable() {
-        @Override
-        public void run() {
-            if (EcpEmitter.getArm() != EcpEmitter.Arm.COEXIST) {
-                return;
-            }
-            int period = EcpEmitter.getCycleOnMs() + EcpEmitter.getCycleOffMs();
-            if (NameDropHceService.isInSession()) {
-                Probe.line("EMIT coexist re-arm DEFERRED - ISO-DEP session in flight");
-                handler.postDelayed(this, EcpEmitter.getCycleOffMs());
-                return;
-            }
-            EcpEmitter.cycleFlipFrame();
-            EcpEmitter.apply(MainActivity.this, nfcAdapter, "cycle-coexist");
-            handler.postDelayed(this, period);
+    private CycleDriver actDriver;
+
+    private CycleDriver actDriver() {
+        if (actDriver == null && nfcAdapter != null) {
+            actDriver = new CycleDriver(new ReaderSlot.ActivitySlot(this, nfcAdapter), new CycleDriver.Hooks() {
+                // ⚠️ enableReaderMode SUPERSEDES foreground dispatch, and disableReaderMode does NOT
+                // restore it -- so without this the OFF window is the one moment nothing of ours holds
+                // tag dispatch, and Android's dispatcher fires an "open in Chrome?" prompt for any URI
+                // tag in the field. That prompt takes foreground, fires our onPause, and drops the arm
+                // mid-take. Re-arm dispatch every OFF phase.
+                @Override public void onReaderModeDropped(String why) {
+                    enableForegroundDispatch(why);
+                }
+            });
         }
-    };
+        return actDriver;
+    }
 
-    /** The cycle is parked with reader mode off for a Frida injection (NameDropControl.isInjecting). */
-    private boolean injectHold;
-
-    private final Runnable cycleTick = new Runnable() {
-        @Override
-        public void run() {
-            if (EcpEmitter.getArm() != EcpEmitter.Arm.CYCLE) {
-                return;
-            }
-            // Frida is attaching to the NFC service and may freeze it for seconds: hold reader mode
-            // OFF (the default polling's "ignore" frame keeps Apple Wallet shut), and make no NFC
-            // calls at all until the hook is up, so the main thread never blocks on the frozen service.
-            if (NameDropControl.isInjecting() && !NameDropHceService.isInSession()) {
-                if (!injectHold) {
-                    injectHold = true;
-                    Probe.line("EMIT cycle HELD - reader mode off while the hook is injected");
-                    EcpEmitter.cycleOff(MainActivity.this, nfcAdapter);
-                    enableForegroundDispatch("inject-hold");
-                    cyclePhaseOn = false;
-                }
-                handler.postDelayed(this, 100);
-                return;
-            }
-            if (injectHold) {
-                injectHold = false;
-                Probe.line("EMIT cycle RESUMED after the hook injection");
-            }
-            if (cyclePhaseOn) {
-                // The OFF switch is a discovery reconfiguration too, and it tears down an active
-                // link just like the ON switch (measured 2026-11-20: it killed a SNAP resume 3/3).
-                // Stay ON a little longer instead.
-                if (NameDropHceService.isInSession()) {
-                    Probe.line("EMIT cycle-off DEFERRED - ISO-DEP session or SNAP resume in flight");
-                    handler.postDelayed(this, 100);
-                    return;
-                }
-                if (EcpEmitter.cycleSkipsDefaultFrame()) {
-                    // Hooked: never drop reader mode, because plain discovery airs the Pixel's
-                    // default 6A01CF0000, which the iPhone does not treat as NameDrop.
-                    // Preferred: a listen-only gap (no field, no frame, card on), so the iPhone's
-                    // reader can poll us (EcpEmitter.cycleListenGap). The next ON step is then a
-                    // real reconfiguration by itself (tech mask 0 -> A), so it bursts.
-                    if (EcpEmitter.cycleListenGap(MainActivity.this, nfcAdapter)) {
-                        // No burst in a gap, so no frame advance: the ON step advances it.
-                        cyclePhaseOn = false;
-                        handler.postDelayed(this, EcpEmitter.getCycleOffMs());
-                        return;
-                    }
-                    // No gap-capable hook: re-arm with our next frame (field stays up).
-                    EcpEmitter.flipAltTech();
-                    EcpEmitter.cycleFlipFrame();
-                    EcpEmitter.apply(MainActivity.this, nfcAdapter, "cycle-rearm");
-                    cyclePhaseOn = false;
-                    // Keep the short phase. Tried 500/500 (2026-11-29, run 4): the iPhone's reader then
-                    // found no gap in our field to poll in (0 activations in a 5 s reader session, vs
-                    // ~72 ms under 500/150). The short phase's cost is the re-arm race (an activation
-                    // ~165-195 ms after a burst, torn down 9-12 ms later); fix that in the hook, not
-                    // here. evidence take pixel-post-exchange-silence-20261129 runs 3-4.
-                    handler.postDelayed(this, EcpEmitter.getCycleOffMs());
-                    return;
-                }
-                EcpEmitter.cycleOff(MainActivity.this, nfcAdapter);
-                // ⚠️ enableReaderMode SUPERSEDES foreground dispatch, and disableReaderMode does
-                // NOT restore it -- so without this the OFF window is the one moment nothing of
-                // ours holds tag dispatch, and Android's dispatcher fires an "open in Chrome?"
-                // prompt for any URI tag in the field. That prompt takes foreground, fires our
-                // onPause, and drops the arm mid-take. Re-arm dispatch every OFF phase.
-                enableForegroundDispatch("cycle-off");
-                cyclePhaseOn = false;
-                handler.postDelayed(this, EcpEmitter.getCycleOffMs());
-            } else {
-                // ⚠️ NEVER RAISE OUR FIELD MID-HANDSHAKE. Our own reader field tears down an
-                // in-flight ISO-DEP session, and the teardown is reported as reason=0
-                // LINK_LOSS -- byte-identical to the phone having walked away. So a bug here
-                // would be permanently indistinguishable from an operator-geometry problem.
-                // Defer the ON phase by one OFF period instead of skipping it; the handshake
-                // is short and the emission rate model (pairs/min = 90/cycle) is unaffected
-                // by a rare deferral.
-                if (NameDropHceService.isInSession()) {
-                    Probe.line("EMIT cycle-on DEFERRED - ISO-DEP session in flight");
-                    handler.postDelayed(this, EcpEmitter.getCycleOffMs());
-                    return;
-                }
-                // Alternate the single usable annotation slot each burst, so BOTH the NameDrop
-                // and the AirDrop frame reach the air. The vendor slot cannot carry the second
-                // one -- loading it suppresses ours outright (measured).
-                if (EcpEmitter.cycleSkipsDefaultFrame()) EcpEmitter.flipAltTech();
-                EcpEmitter.cycleFlipFrame();
-                EcpEmitter.apply(MainActivity.this, nfcAdapter, "cycle-on");
-                cyclePhaseOn = true;
-                handler.postDelayed(this, EcpEmitter.getCycleOnMs());
-            }
+    /** Start / Stop: NameDrop now lives in NameDropService, which keeps it on in the background. */
+    private void toggleNameDrop() {
+        if (NameDropService.isWanted(this) || NameDropControl.isEngaged()) {
+            NameDropService.stop(this);
+        } else {
+            // Clear the Activity's own reader mode first (also its NfcActivityManager state, which
+            // would otherwise disable the service's reader mode on our next onPause).
+            if (actDriver != null) actDriver.stop(true);
+            NameDropService.start(this);
         }
-    };
-
-    /**
-     * Start: begin the new cycle with a burst NOW. Otherwise Start can land in the old cycle's 2 s
-     * OFF phase, where reader mode is down and the default frame is on the air for up to 2 s more
-     * (2026-11-29 19:15:56: 1.3 s), exactly when the user brings the iPhone over.
-     */
-    private void restartCycleForStart() {
-        if (nfcAdapter == null || EcpEmitter.getArm() != EcpEmitter.Arm.CYCLE) return;
-        if (NameDropHceService.isInSession()) return;   // never re-arm mid-ISO-DEP
-        applyEmitter("namedrop-start");
+        refreshNameDrop();
     }
 
     private void applyEmitter(String why) {
-        // Always tear the cycle down before re-applying, or an arm change leaves an orphaned
-        // runnable toggling reader mode underneath the new arm.
-        handler.removeCallbacks(cycleTick);
-        handler.removeCallbacks(coexistTick);
-        EcpEmitter.apply(this, nfcAdapter, why);
-        lastAppliedArm = EcpEmitter.getArm();
-        lastAppliedFrame = EcpEmitter.getFrameHex();
-        if (lastAppliedArm == EcpEmitter.Arm.CYCLE) {
-            cyclePhaseOn = true;
-            handler.postDelayed(cycleTick, EcpEmitter.getCycleOnMs());
-            Probe.line("EMIT cycle STARTED on=" + EcpEmitter.getCycleOnMs()
-                    + "ms off=" + EcpEmitter.getCycleOffMs() + "ms"
-                    + "   (OFF window = we are a card and the phone can poll us)");
+        if (nfcAdapter == null) return;
+        if (NameDropService.drivesCycle() || NameDropControl.isRootEmitting()) {
+            if (actDriver != null && actDriver.isRunning()) {
+                actDriver.stop(false);
+                Probe.line("EMIT the background service drives the cycle; the Activity stays hands-off");
+            }
+            return;
         }
-        if (lastAppliedArm == EcpEmitter.Arm.COEXIST) {
-            int period = EcpEmitter.getCycleOnMs() + EcpEmitter.getCycleOffMs();
-            handler.postDelayed(coexistTick, period);
-            boolean granted = checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS)
-                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
-            Probe.line("EMIT coexist STARTED flags=0x1000 re-arm every " + period + "ms"
-                    + "  WRITE_SECURE_SETTINGS=" + (granted ? "GRANTED" : "MISSING -> expect "
-                    + "'invalid flag parameter' from NfcService; pm grant it"));
-        }
-        if (lastAppliedArm != EcpEmitter.Arm.OFF && Probe.isObserveWanted()) {
-            // Not overridden on purpose: silently changing an arm the operator set
-            // is how a take ends up measuring something nobody asked for. Warn
-            // loudly instead and let the take be scored or re-run knowingly.
-            Probe.line("EMIT ⚠ observe mode is ARMED ON while emitting - "
-                    + "these have never been run together; treat the take as exploratory");
-        }
+        actDriver().apply(why);
     }
-
-    private EcpEmitter.Arm lastAppliedArm = EcpEmitter.Arm.OFF;
-    private String lastAppliedFrame = EcpEmitter.getFrameHex();
 
     @Override
     protected void onPause() {
         super.onPause();
+        visible = false;
         handler.removeCallbacks(tick);
-        handler.removeCallbacks(cycleTick);
-        handler.removeCallbacks(coexistTick);
+        if (actDriver != null) actDriver.stop(false);
         if (nfcAdapter != null) {
             try {
                 nfcAdapter.disableForegroundDispatch(this);
@@ -825,10 +705,11 @@ public class MainActivity extends Activity {
         // explicit call leaves a line in the log at the moment it happened, which
         // is what tells a later reader whether an on-air gap was our emission
         // stopping or the phone simply not being coupled.
-        if (NameDropControl.isRootEmitting()) {
+        if (NameDropControl.isRootEmitting() || NameDropService.drivesCycle()) {
             // Leave reader mode alone: it is the root Engine's (one global slot), and the point of
             // the root emitter is that emission does NOT stop when we leave the foreground.
-            Probe.line("EMIT onPause - root Engine keeps emitting in the background");
+            Probe.line("EMIT onPause - " + (NameDropService.drivesCycle() ? "the NameDrop service"
+                    : "root Engine") + " keeps emitting in the background");
         } else if (nfcAdapter != null && EcpEmitter.getArm() != EcpEmitter.Arm.OFF) {
             try {
                 nfcAdapter.disableReaderMode(this);
@@ -900,8 +781,9 @@ public class MainActivity extends Activity {
         // The broadcast receiver has no Activity, so a `--es mode emit_u` only
         // records the request. This is where it becomes a real call - within 1 s
         // of the broadcast, which is well inside any take window.
-        if (EcpEmitter.getArm() != lastAppliedArm
-                || !EcpEmitter.getFrameHex().equals(lastAppliedFrame)) {
+        if (NameDropService.drivesCycle()) {
+            if (actDriver != null && actDriver.isRunning()) applyEmitter("handed to the service");
+        } else if (nfcAdapter != null && actDriver().stale()) {
             applyEmitter("arm/frame changed");
         }
         observeButton.setText(observeLabel());

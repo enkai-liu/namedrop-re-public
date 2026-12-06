@@ -136,6 +136,10 @@ public class ModeReceiver extends BroadcastReceiver {
             case "reset_config":
                 TakeConfig.reset(context);
                 break;
+            // Always-on overlay check without an iPhone (BumpOverlay.demo).
+            case "overlay_demo":
+                NameDropService.overlayDemo();
+                break;
             // Secondary path to the observe-mode arm. The button on the Pixel is
             // the primary one, because the A/B runs at the PN532 on the Linux box
             // and there is no adb there. This only sets the request; the

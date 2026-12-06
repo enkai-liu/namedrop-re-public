@@ -43,7 +43,7 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
      * Override the charge length. The 1.8 s default matches the reference recording, where the charge
      * starts as the phones approach. A host that only learns of the bump at the NFC SELECT starts late,
      * and a real handshake then finishes about 1.0 s later; a full 1.8 s charge would pop about a
-     * second after the iPhone does (hce-probe, 2026-11-28). Clamped to 0.4–3 s.
+     * second after the iPhone does (namedrop-card, 2026-11-28). Clamped to 0.4–3 s.
      */
     public void setChargeSeconds(float s) {
         chargeS = Math.max(0.4f, Math.min(3f, s));
@@ -187,6 +187,27 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
      * The bump did not turn into NameDrop: let the glow stand for at least {@link #FIZZLE_MIN_S},
      * then sink back and disappear (onDismissed follows). No-op once the pop has happened.
      */
+    /**
+     * The window behind can be blurred by the system compositor (Android 12+ "blur behind"); the
+     * host that owns the window implements this. blur: 0 sharp .. 1 soft .. 2 heavy, for the live part
+     * only (0 once the still covers the screen). opaque: the still now covers everything.
+     */
+    public interface BlurBehind {
+        void set(float blur, boolean opaque);
+    }
+
+    public void setBlurBehind(BlurBehind b) {
+        backdrop.blurBehind = b;
+    }
+
+    /**
+     * Start with {@code still == null} when no still is ready: the glow runs live over whatever is
+     * behind the view (translucent), and this fades the still in when it lands.
+     */
+    public void updateStill(Bitmap still) {
+        backdrop.fadeInStill(still);
+    }
+
     @Override
     public void onBumpFizzled() {
         if (!active || tPop >= 0 || handshake) return;
@@ -217,7 +238,7 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
     /**
      * The host's best estimate of when the handshake will land (SystemClock.uptimeMillis()). The
      * climb re-aims from where it stands now so it arrives just under the top at that moment,
-     * moving the whole time. hce-probe calls this at the SNAP redirect, ~1 s before the resume.
+     * moving the whole time. namedrop-card calls this at the SNAP redirect, ~1 s before the resume.
      */
     public void expectHandshakeAt(long atUptimeMs) {
         if (!active || tPop >= 0 || handshake || tentative || (fizzling && tDismiss >= 0)) return;
@@ -519,6 +540,14 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
         private Bitmap still, blurA, blurB;
         private boolean bound;
         private float dimFallback;
+        /** 0 = no still yet (live: light + dim over the screen behind), 1 = the still, opaque. */
+        private float have = 1f;
+        private long fadeStart = -1;
+        private float lastBlur;
+        private static final long FADE_MS = 220;
+        /** Bound while there is no still yet: the shader's inputs must exist. */
+        private static final Bitmap EMPTY = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+        BlurBehind blurBehind;
 
         Backdrop(Context c) {
             super(c);
@@ -532,9 +561,12 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
         }
 
         void setStill(Bitmap b) {
+            fadeStart = -1;
             if (b == null) {
                 still = blurA = blurB = null;
+                have = 0f;
             } else {
+                have = 1f;
                 // A software copy: the caller may hand us a hardware bitmap, which cannot be rescaled.
                 still = b.copy(Bitmap.Config.ARGB_8888, false);
                 blurA = shrink(still, 3);   // 1/8  : the soft charge blur
@@ -544,10 +576,25 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
             invalidate();
         }
 
+        /** The still arrived after the glow started live: fade it in over FADE_MS. */
+        void fadeInStill(Bitmap b) {
+            if (b == null || still != null) return;
+            setStill(b);
+            have = 0f;
+            fadeStart = SystemClock.uptimeMillis();
+        }
+
         void set(float blur, float dim, float glow, float domeR, float domeA, float push,
                 float ringR, float ringA, float riseY, float riseA, float riseW, float riseH) {
             dimFallback = dim;
+            lastBlur = blur;
+            if (fadeStart >= 0) {
+                have = Math.min(1f, (SystemClock.uptimeMillis() - fadeStart) / (float) FADE_MS);
+                if (have >= 1f) fadeStart = -1;
+            }
+            if (blurBehind != null) blurBehind.set(still == null ? blur : blur * (1f - have), have >= 1f);
             if (shader != null) {
+                shader.setFloatUniform("uHave", have);
                 shader.setFloatUniform("uBlur", blur);
                 shader.setFloatUniform("uDim", dim);
                 shader.setFloatUniform("uGlow", glow);
@@ -572,7 +619,11 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
         @Override
         protected void onDraw(Canvas c) {
             int w = getWidth(), h = getHeight();
-            if (still == null || w == 0 || h == 0) return;
+            if (w == 0 || h == 0) return;
+            if (still == null && shader == null) {
+                c.drawColor(((int) (dimFallback * 255) << 24));   // no effect, no still: just the dim
+                return;
+            }
             if (shader == null) {
                 c.save();
                 c.scale(w / (float) still.getWidth(), h / (float) still.getHeight());
@@ -582,9 +633,9 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
                 return;
             }
             if (!bound) {
-                shader.setInputShader("uSharp", fill(still, w, h));
-                shader.setInputShader("uBlurA", fill(blurA, w, h));
-                shader.setInputShader("uBlurB", fill(blurB, w, h));
+                shader.setInputShader("uSharp", fill(still != null ? still : EMPTY, w, h));
+                shader.setInputShader("uBlurA", fill(blurA != null ? blurA : EMPTY, w, h));
+                shader.setInputShader("uBlurB", fill(blurB != null ? blurB : EMPTY, w, h));
                 shader.setFloatUniform("uRes", w, h);
                 // The glow comes from the top edge, centre: where the other phone is.
                 shader.setFloatUniform("uOrigin", w / 2f, -0.02f * h);

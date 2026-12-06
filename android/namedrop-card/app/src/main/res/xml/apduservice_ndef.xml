@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  NdefTagService: the NDEF Type 4 Tag group, registered ONLY while answer_ndef is true (the tag-flow
+  control arm). Its component is disabled otherwise (NdefTagService.setRegistered), because in the
+  background an NDEF AID claimed by two services (GMS claims it with Quick Share up) and no preferred
+  service opens an app chooser, which would wreck a bump (the project notes).
+  With it unregistered the framework answers the iPhone's NDEF SELECT with 6A82 itself.
+-->
+<host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/service_desc"
+    android:requireDeviceUnlock="false"
+    android:requireDeviceScreenOn="false"
+    android:shouldDefaultToObserveMode="false">
+    <!-- The NDEF Type 4 Tag application, added 2026-08-05 because this is what a
+         bumping iPhone ACTUALLY asks our card for.
+
+         Measured from dumpsys nfc's event log, which sees SELECTs that never
+         reach a HostApduService:
+
+           host_card_emulation_state_change { enable: true technology: 1 }
+           ce_unroutable_aid { aid: "D2760000850101" }   NDEF Type 4 v2.0
+           ce_unroutable_aid { aid: "D2760000850100" }   NDEF Type 4 v1.0
+           host_card_emulation_state_change { enable: false technology: 1 }
+
+         ~30 ms, five times over, and never once A000000858044F0100. So iOS does
+         select a non-Apple ISO-DEP card - it just runs generic Background Tag
+         Reading against it rather than the NameDrop applet. Unroutable AIDs are
+         rejected below the app layer, which is why our APDU log was empty while
+         this was happening.
+
+         Claiming them turns a 30 ms invisible exchange into a full APDU trace,
+         and lets us answer instead of being dropped. -->
+    <aid-group
+        android:category="other"
+        android:description="@string/aid_desc">
+        <aid-filter android:name="D2760000850101" />
+        <aid-filter android:name="D2760000850100" />
+    </aid-group>
+</host-apdu-service>

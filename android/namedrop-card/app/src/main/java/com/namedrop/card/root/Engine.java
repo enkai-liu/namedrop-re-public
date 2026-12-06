@@ -278,6 +278,40 @@ public final class Engine {
     private static Process hook;
     private static volatile boolean hookActive;
 
+    // ---- a still of the screen for the always-on overlay (BumpOverlay) ----------------------------
+    // An app cannot read another app's pixels; root can. `still <path> <uid>`: screencap writes raw
+    // RGBA (no PNG encode, ~100 ms) to <path>.tmp, owned by <uid>, then renames it into place.
+    // Answers `STILL ok <path> <ms>` or `STILL failed <why>`. Off the stdin thread.
+    private static final java.util.concurrent.ExecutorService STILLS =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    private static void still(String args) {
+        String[] a = args.split(" ");
+        if (a.length != 2 || !a[0].startsWith("/data/") || a[0].contains("..")) {
+            emit("STILL", "failed bad args");
+            return;
+        }
+        STILLS.execute(() -> {
+            long t0 = System.nanoTime();
+            File out = new File(a[0]), tmp = new File(a[0] + ".tmp");
+            try {
+                int uid = Integer.parseInt(a[1]);
+                Process p = new ProcessBuilder("/system/bin/screencap", tmp.getAbsolutePath())
+                        .redirectErrorStream(true).start();
+                p.getInputStream().readAllBytes();
+                int code = p.waitFor();
+                if (code != 0 || !tmp.exists()) throw new IllegalStateException("screencap exited " + code);
+                android.system.Os.chown(tmp.getAbsolutePath(), uid, uid);
+                android.system.Os.chmod(tmp.getAbsolutePath(), 0600);
+                if (!tmp.renameTo(out)) throw new IllegalStateException("rename failed");
+                emit("STILL", "ok " + out + " " + (System.nanoTime() - t0) / 1_000_000);
+            } catch (Exception e) {
+                tmp.delete();
+                emit("STILL", "failed " + e);
+            }
+        });
+    }
+
     // ---- the ECP emit cycle, run here as uid 0 (always-on step 1, the project notes) --
     // Opt-in: `touch /data/local/tmp/namedrop/root-emit`. Without the file the app's Activity drives
     // the cycle as before. With it, the Engine owns reader mode (a uid-0 caller is never reset when
@@ -353,6 +387,14 @@ public final class Engine {
             Process lc = new ProcessBuilder("logcat", "-v", "brief", "-T", since, "-s", "NDHOOK:I")
                     .redirectErrorStream(true).start();
             moduleLog = lc;
+            // Reset first (2026-12-06). The module logs "armed" (and resets its counters) only when it
+            // SEES the switch change, at an enableDiscovery call. An Engine killed without its shutdown
+            // (an app reinstall) leaves the prop at 1, and a quick restart sets 1 again: the module saw
+            // no change, stayed silent, and the old fallback injected Frida ON TOP of it (two hooks on
+            // one ArtMethod; the NFC service then crashed in frida-agent on Stop, 17:10:00).
+            // The app's cycle makes enableDiscovery calls every few hundred ms while the screen is on.
+            sh("setprop " + HOOK_PROP + " 0");
+            try { Thread.sleep(1200); } catch (InterruptedException ignored) { }
             sh("setprop " + HOOK_PROP + " 1");
             moduleArmed = true;
             emit("HOOK", "arming the LSPosed module (" + HOOK_PROP + "=1)");
@@ -369,9 +411,13 @@ public final class Engine {
             try { Thread.sleep(MODULE_TIMEOUT_MS); } catch (InterruptedException ignored) { }
             if (stopped || hookActive) return;
             if (!modulePresent) {
-                disarmModule();
-                emit("HOOK", "no LSPosed module answered in " + MODULE_TIMEOUT_MS / 1000 + " s -- trying frida-inject");
-                startFridaHook();
+                // ⛔ NEVER Frida on top of an installed LSPosed/Vector framework: if our module is
+                // loaded but silent (screen off: no enableDiscovery calls yet), two hooks on one
+                // method crash the NFC service. Stay armed and keep listening; the module's first
+                // "rewrite ok" switches us to hooked timing (readModuleLog). Frida stays the path only
+                // when no framework is installed at all (moduleMaybeLoaded() == false).
+                emit("HOOK", "unavailable: the LSPosed module has not answered in " + MODULE_TIMEOUT_MS / 1000
+                        + " s (screen off, or the module is not enabled) -- unhooked timing until it does; no Frida");
             } else {
                 disarmModule();
                 emit("HOOK", "failed: LSPosed module answered but made no rewrite -- unhooked timing");
@@ -469,7 +515,7 @@ public final class Engine {
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(h.getInputStream()))) {
                     String ln;
                     while ((ln = r.readLine()) != null) {
-                        // Frida trap: a frida-inject killed mid-script leaves its agent
+                        // the project notes trap (1): a frida-inject killed mid-script leaves its agent
                         // loaded in the NFC service, and every later inject fails "Operation was
                         // cancelled". Only a reboot clears it (never kill the NFC service: trap 3).
                         // Say so once, instead of a bare "frida-inject exited 1".
@@ -627,6 +673,48 @@ public final class Engine {
         }
     }
 
+    /** mosey0's link-local, or null if the interface is gone, down or has none. */
+    private static String linkLocal() {
+        try {
+            NetworkInterface ni = NetworkInterface.getByName(IFACE);
+            if (ni == null || !ni.isUp()) return null;
+            for (java.util.Enumeration<java.net.InetAddress> e = ni.getInetAddresses(); e.hasMoreElements(); ) {
+                java.net.InetAddress ia = e.nextElement();
+                if (ia instanceof java.net.Inet6Address && ia.isLinkLocalAddress()) return ia.getHostAddress();
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    /** Bring mosey0 back after mosey_server dropped it: a fresh session, the routing rule, the capture. */
+    private static synchronized void relink() throws Exception {
+        if (stopped) return;
+        MoseyLink old = link;
+        if (old != null) old.stop();
+        link = new MoseyLink();
+        link.start();
+        emit("LINK_REQUESTED", "IMoseyService.start ch 149 (re-raise)");
+        String ll = waitLinkLocal(15000);
+        if (ll == null) throw new IllegalStateException(IFACE + " did not come back with a link-local in 15 s");
+        String table = findTable(5000);
+        if (table == null) throw new IllegalStateException("no fe80::/64 route for " + IFACE + " in any table");
+        sh("ip -6 rule del pref " + RULE_PREF + " 2>/dev/null");
+        String r = sh("ip -6 rule add pref " + RULE_PREF + " oif " + IFACE + " lookup " + table).trim();
+        if (!r.isEmpty()) throw new IllegalStateException("ip rule add: " + r);
+        ruleAdded = true;
+        try {
+            if (ring != null) ring.destroy();
+            ring = new ProcessBuilder("/system/bin/tcpdump", "-i", IFACE, "-n", "-s", "0", "-U",
+                    "-C", "4", "-W", "3", "-w", RING).redirectErrorStream(true)
+                    .redirectOutput(new File("/dev/null")).start();
+        } catch (Exception e) {
+            emit("CAPTURE", "unavailable after re-raise: " + e);
+        }
+        emit("LINK_UP", IFACE + " " + ll + " (re-raised)");
+        emit("ROUTED", "pref " + RULE_PREF + " oif " + IFACE + " lookup " + table);
+    }
+
     public static void main(String[] a) {
         if (a.length > 0) cardPath = a[0];
         Runtime.getRuntime().addShutdownHook(new Thread(() -> shutdown("signal")));
@@ -695,7 +783,7 @@ public final class Engine {
             emit("RECEIVER", "[::]:" + PORT + " h3");
 
             // NFC-initiated AirDrop (file send): also serve the legacy _airdrop._tcp HTTPS transport,
-            // since which one the bumped iPhone uses for a file is unmeasured (project notes
+            // since which one the bumped iPhone uses for a file is unmeasured (the project notes
             // item 3). `touch /data/local/tmp/namedrop/no-airdrop-tcp` turns it off (NameDrop only).
             stage = "AirDrop HTTPS server";
             int adPort = 0;
@@ -717,17 +805,46 @@ public final class Engine {
             announcer = new MdnsAnnouncer(null, IFACE, PORT, adPort);
             announcer.start();
 
+            // Link watch + SELF-HEAL (2026-12-06, always-on). mosey_server can take mosey0 down while we
+            // still hold our token: seen 16:56:22 with Google's own mosey app (Quick Share's AirDrop
+            // interop) using the link at the same time. The Engine kept announcing nothing ("no
+            // link-local") and a bump got through NFC but could not exchange cards. Now: gone (or no
+            // link-local) for > 1.5 s -> re-raise it, re-route, restart the capture; backoff to 30 s.
             Thread watch = new Thread(() -> {
                 boolean up = true;
+                long downSince = 0, nextTry = 0, backoff = 2000;
                 while (!stopped) {
                     try {
-                        NetworkInterface ni = NetworkInterface.getByName(IFACE);
-                        boolean now = ni != null && ni.isUp();
-                        if (now != up) emit(now ? "LINK_UP" : "LINK_DOWN", IFACE);
-                        up = now;
-                        Thread.sleep(2000);
-                    } catch (Exception e) {
+                        Thread.sleep(1000);
+                        long t = System.currentTimeMillis();
+                        boolean now = linkLocal() != null;
+                        if (now) {
+                            if (!up) emit("LINK_UP", IFACE + " (back by itself)");
+                            up = true;
+                            backoff = 2000;
+                            continue;
+                        }
+                        if (up) {
+                            emit("LINK_DOWN", IFACE + " gone or has no link-local");
+                            up = false;
+                            downSince = t;
+                            nextTry = t + 1500;
+                        }
+                        if (t >= nextTry && !stopped) {
+                            try {
+                                relink();
+                                up = true;
+                                backoff = 2000;
+                            } catch (Exception e) {
+                                emit("WARN", "re-raising " + IFACE + " failed (" + e + "), retry in " + backoff / 1000 + " s");
+                                nextTry = t + backoff;
+                                backoff = Math.min(backoff * 2, 30_000);
+                            }
+                        }
+                    } catch (InterruptedException e) {
                         return;
+                    } catch (Exception e) {
+                        emit("WARN", "link watch: " + e);
                     }
                 }
             }, "link-watch");
@@ -763,6 +880,7 @@ public final class Engine {
                     if (announcer != null) announcer.switchTo(u);
                     if (NameDropReceiver.instance != null) NameDropReceiver.instance.setListener(u);
                 }
+                if (ln.startsWith("still ")) still(ln.substring(6).trim());
                 if (ln.startsWith("hold ") && emitter != null) {
                     try { emitter.holdFor(Long.parseLong(ln.substring(5).trim())); } catch (NumberFormatException ignored) { }
                 }

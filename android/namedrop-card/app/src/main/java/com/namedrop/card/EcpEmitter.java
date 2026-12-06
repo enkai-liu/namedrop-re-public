@@ -250,17 +250,15 @@ public final class EcpEmitter {
      * returns. Separate from apply() so MainActivity can drive the duty cycle without the arm
      * state flapping -- the arm stays CYCLE throughout; only the RF phase changes.
      */
-    private static volatile Activity lastActivity;
-    private static volatile NfcAdapter lastAdapter;
+    private static volatile ReaderSlot lastSlot;
     private static boolean rootNoted = false;
 
     /** The root Engine just took reader mode over: drop ours once, then stay hands-off. */
     static void releaseToRoot() {
-        Activity a = lastActivity;
-        NfcAdapter n = lastAdapter;
-        if (a != null && n != null) {
+        ReaderSlot sl = lastSlot;
+        if (sl != null) {
             try {
-                n.disableReaderMode(a);
+                sl.disable();
             } catch (Exception ignored) {
                 // not resumed: we hold no reader mode then anyway
             }
@@ -303,7 +301,7 @@ public final class EcpEmitter {
     private static int listenGapNoted = -1;
 
     /** Returns false (did nothing) when the gap cannot be used, so the caller re-arms instead. */
-    public static boolean cycleListenGap(Activity activity, NfcAdapter adapter) {
+    public static boolean cycleListenGap(ReaderSlot slot) {
         boolean ok = listenGapWhenHooked && NameDropControl.isHooked() && NameDropControl.hookKnowsGap();
         int st = ok ? 1 : 0;
         if (st != listenGapNoted) {
@@ -311,12 +309,13 @@ public final class EcpEmitter {
             Probe.line(ok ? "EMIT cycle: OFF step is a LISTEN-ONLY gap (hook: polling off, card on, no frame)"
                           : "EMIT cycle: OFF step re-arms our frame (no gap-capable hook yet)");
         }
-        if (!ok || rootOwns() || adapter == null) return false;
+        if (!ok || rootOwns() || slot == null) return false;
+        lastSlot = slot;
         flipAltTech();   // differ from the ON step, or NfcService skips the reconfiguration as equal
         Bundle extras = new Bundle();
         extras.putByteArray(EXTRA_ANNOTATION, hexToBytes(GAP_ANNOTATION_HEX));
         try {
-            adapter.enableReaderMode(activity, TAG_CALLBACK, flagsFor(Arm.CYCLE), extras);
+            slot.enable(flagsFor(Arm.CYCLE), extras);
             return true;
         } catch (Exception e) {
             Probe.line("EMIT cycle listen gap THREW: " + e);
@@ -324,13 +323,13 @@ public final class EcpEmitter {
         }
     }
 
-    public static void cycleOff(Activity activity, NfcAdapter adapter) {
+    public static void cycleOff(ReaderSlot slot) {
         if (rootOwns()) return;
-        if (adapter == null) {
+        if (slot == null) {
             return;
         }
         try {
-            adapter.disableReaderMode(activity);
+            slot.disable();
         } catch (Exception e) {
             Probe.line("EMIT cycle-off FAILED: " + e);
         }
@@ -560,18 +559,17 @@ public final class EcpEmitter {
      * every resume, because reader mode is bound to the foreground activity and
      * is dropped the moment we lose it.
      */
-    public static void apply(Activity activity, NfcAdapter adapter, String why) {
-        lastActivity = activity;
-        lastAdapter = adapter;
+    public static void apply(ReaderSlot slot, String why) {
+        if (slot != null) lastSlot = slot;
         if (rootOwns()) return;
-        if (adapter == null) {
+        if (slot == null) {
             Probe.line("EMIT apply SKIPPED - no NfcAdapter  [" + why + "]");
             return;
         }
         if (arm == Arm.OFF) {
             try {
-                adapter.disableReaderMode(activity);
-                Probe.line("EMIT disableReaderMode  [" + why + "]");
+                slot.disable();
+                Probe.line("EMIT disableReaderMode (" + slot.name() + ")  [" + why + "]");
             } catch (Exception e) {
                 Probe.line("EMIT disableReaderMode FAILED: " + e + "  [" + why + "]");
             }
@@ -608,7 +606,7 @@ public final class EcpEmitter {
         // every tenth -- a silent arm and a dead one still have to be distinguishable.
         boolean quiet = why.startsWith("cycle") && (++cycleApplies % 10 != 1);
         try {
-            adapter.enableReaderMode(activity, TAG_CALLBACK, flags, extras);
+            slot.enable(flags, extras);
             if (quiet) {
                 return;
             }
@@ -617,7 +615,7 @@ public final class EcpEmitter {
                     + " (" + flags + ")"
                     + " annotation=" + hex + second
                     + " len=" + frame.length
-                    + "  [" + why + "]"
+                    + "  [" + why + ", " + slot.name() + "]"
                     + "   << returned without throwing; score from NfcService logcat, not this");
         } catch (Exception e) {
             Probe.line("EMIT enableReaderMode arm=" + arm + " THREW: " + e + "  [" + why + "]");
@@ -630,7 +628,7 @@ public final class EcpEmitter {
      * (arm U polls NFC-A for real), which is a free positive control that the
      * reader mode we asked for was actually installed.
      */
-    private static final NfcAdapter.ReaderCallback TAG_CALLBACK = new NfcAdapter.ReaderCallback() {
+    static final NfcAdapter.ReaderCallback TAG_CALLBACK = new NfcAdapter.ReaderCallback() {
         @Override
         public void onTagDiscovered(Tag tag) {
             StringBuilder sb = new StringBuilder("EMIT tag discovered id=");
@@ -698,7 +696,8 @@ public final class EcpEmitter {
             NameDropHceService.noteRedirect();
             boolean ok = false;
             try {
-                NfcAdapter n = lastAdapter;
+                ReaderSlot sl = lastSlot;
+                NfcAdapter n = sl == null ? null : sl.adapter();
                 ok = n != null && n.ignore(tag, 50, null, null);
             } catch (Exception e) {
                 Probe.line("READER ignore() THREW: " + e);

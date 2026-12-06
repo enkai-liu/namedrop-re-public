@@ -286,6 +286,7 @@ final class NameDropControl {
                 while ((ln = in.readLine()) != null) {
                     if (!ln.startsWith("ENGINE ")) {
                         Log.d(TAG, ln);
+                        DiskLog.append("engine: " + ln);
                         if (!sawEngine && other.length() < 400) other.append(ln).append(' ');
                         continue;
                     }
@@ -440,6 +441,8 @@ final class NameDropControl {
             case "SENT": state = "SENT"; OutgoingFiles.onSent(detail); break;
             case "SEND_FAILED": OutgoingFiles.onFailed(detail); break;
             case "LINK_DOWN": state = "LINK_DOWN"; break;
+            // The Engine re-raises a dropped link by itself (2026-12-06): back to Ready.
+            case "LINK_UP": if ("LINK_DOWN".equals(state)) state = "READY"; break;
             case "ERROR": case "SU_DENIED": state = "ERROR"; injecting = false; endHookPending(); break;
             case "STOPPED": case "EXITED": state = "OFF"; hooked = false; injecting = false; rootEmitting = false; endHookPending(); break;
             case "EMITTER":

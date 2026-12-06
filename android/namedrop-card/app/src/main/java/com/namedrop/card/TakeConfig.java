@@ -45,10 +45,21 @@ final class TakeConfig {
     }
 
     static synchronized void restore(Context c) {
+        NameDropHceService.init(c);   // before any setAnswerNdef: it toggles the NDEF component
         if (restored) {
             return;
         }
         restored = true;
+        try {
+            restoreKnobs(c);
+        } finally {
+            // Once, with the restored value (no-op when it already matches): the component's state
+            // must follow answer_ndef even when there is no saved config.
+            NdefTagService.setRegistered(c, NameDropHceService.isAnswerNdef());
+        }
+    }
+
+    private static void restoreKnobs(Context c) {
         SharedPreferences p = prefs(c);
         if (!p.contains("emit_arm")) {
             Probe.line("CONFIG fresh - no saved take config, running on defaults");

@@ -140,6 +140,7 @@ public final class Probe {
         String stamped = String.format(Locale.US, "[%7d] %s", elapsedMs(), s);
         Log.i(TAG, stamped);
         LINES.add(stamped);
+        DiskLog.append(stamped);
         while (LINES.size() > 400) {
             LINES.remove(0);
         }

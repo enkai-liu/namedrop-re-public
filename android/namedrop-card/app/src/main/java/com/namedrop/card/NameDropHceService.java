@@ -199,8 +199,7 @@ public class NameDropHceService extends HostApduService {
             activations++;
             // Tell the UI now rather than at its next 150 ms poll: the iPhone is already glowing.
             // A Handler post is a queue insert, no IO, so it fits processCommandApdu()'s budget.
-            Runnable l = activationListener;
-            if (l != null) MAIN.post(l);
+            postActivation();
         }
         inSession = true;
         flushPolling();
@@ -429,8 +428,7 @@ public class NameDropHceService extends HostApduService {
     static void noteRedirect() {
         redirectAt = android.os.SystemClock.uptimeMillis();
         redirects++;
-        Runnable l = activationListener;
-        if (l != null) MAIN.post(l);
+        postActivation();
     }
 
     /** SNAP handshakes completed (card resume, or our reader's RESUMED). The UI pops on a change. */
@@ -443,12 +441,19 @@ public class NameDropHceService extends HostApduService {
     /** The SNAP handshake just completed, in either role: tell the UI now, so the pop is not late. */
     static void noteHandshake() {
         handshakes++;
-        Runnable l = activationListener;
-        if (l != null) MAIN.post(l);
+        postActivation();
     }
 
     /** Run on the main thread at every new activation and handshake (the UI's triggers); null = none. */
     public static volatile Runnable activationListener;
+    /** The same, for the always-on overlay (BumpOverlay), which plays the animation over other apps. */
+    static volatile Runnable overlayListener;
+
+    private static void postActivation() {
+        Runnable l = activationListener, o = overlayListener;
+        if (l != null) MAIN.post(l);
+        if (o != null) MAIN.post(o);
+    }
     private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
 
     /**
@@ -479,8 +484,7 @@ public class NameDropHceService extends HostApduService {
     static void holdForReader(long ms) {
         boolean starting = ms > 0 && !isReaderSnap();
         readerHoldUntil = ms <= 0 ? 0 : System.currentTimeMillis() + ms;
-        Runnable l = activationListener;
-        if (starting && l != null) MAIN.post(l);   // our reader caught an iPhone: start the glow now
+        if (starting) postActivation();   // our reader caught an iPhone: start the glow now
     }
 
     static boolean isReaderSnap() {
@@ -585,9 +589,18 @@ public class NameDropHceService extends HostApduService {
 
     public static void setAnswerNdef(boolean on) {
         answerNdef = on;
+        NdefTagService.setRegistered(appContext, on);
         Probe.line("NDEF answer -> " + on
                 + (on ? "  (tag flow ENABLED - the control arm)"
                       : "  (tag flow REFUSED 6A82 - PM3 parity, hf_namedrop.c:84)"));
+    }
+
+    private static volatile android.content.Context appContext;
+
+    /** Give the static knobs a Context (the NDEF component toggle needs one). Call before setAnswerNdef. */
+    public static void init(android.content.Context c) {
+        appContext = c.getApplicationContext();
+        DiskLog.init(appContext);
     }
 
     public static boolean isAnswerNdef() {
