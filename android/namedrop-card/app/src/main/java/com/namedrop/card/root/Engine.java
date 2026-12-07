@@ -218,6 +218,14 @@ public final class Engine {
     // captured). 3 x 4 MB ring at /data/local/tmp/namedrop/ring.pcap{0,1,2}; pull it after a STALL.
     static final String RING = "/data/local/tmp/namedrop/ring.pcap";
     private static Process ring;
+    /**
+     * `logcat -f` of mosey_daemon (2026-12-06). Logcat's main buffer holds ~1 min, and twice a stall on
+     * mosey0 (our packets not reaching the iPhone while its packets reach us) had rolled out of it before
+     * anyone looked. mosey_daemon logs AWDL sync/master changes, peers and neighbour entries: the leading
+     * suspect. ~10 KB/s on a busy channel, so it gets its own rotating file, not namedrop.log (2 x 2 MB).
+     */
+    private static Process moseyLog;
+    static final String MOSEY_LOG = "/data/local/tmp/namedrop/mosey.log";
 
     private static synchronized void shutdown(String why) {
         if (stopped) return;
@@ -236,6 +244,10 @@ public final class Engine {
         if (ring != null && ring.isAlive()) {
             ring.destroy();
             emit("CAPTURE", "stopped " + RING + "{0,1,2}");
+        }
+        if (moseyLog != null && moseyLog.isAlive()) {
+            moseyLog.destroy();
+            emit("CAPTURE", "stopped " + MOSEY_LOG);
         }
         if (announcer != null) announcer.shutdown();
         if (https != null) https.close();
@@ -416,8 +428,17 @@ public final class Engine {
             try {
                 while (!stopped && !gate.screenOk()) Thread.sleep(300);
                 if (stopped) return;
-                Thread.sleep(1500);
+                // Until the module answers, the cycle runs "hook pending": our frame with no gap and no card
+                // listening, so a bump then gets "Hold closer to share" (2026-12-06 18:57:47, a bump right
+                // after the first unlock). Keep the window short: flip to 1 as soon as the module has logged
+                // seeing the 0 ("disarmed", only when it last saw 1), else after ARM_SEE_ZERO_MS, enough for
+                // the cycle's enableDiscovery calls (every ~500 ms) to show it the 0. Was a flat 1.5 s.
+                long t0 = System.currentTimeMillis();
+                while (!stopped && !moduleSawZero && System.currentTimeMillis() - t0 < ARM_SEE_ZERO_MS) Thread.sleep(20);
+                if (stopped) return;
                 sh("setprop " + HOOK_PROP + " 1");
+                emit("HOOK", "switch on " + (System.currentTimeMillis() - t0) + " ms after the screen was ready ("
+                        + (moduleSawZero ? "module saw the reset" : "no reset to see") + ")");
                 moduleArmed = true;
             } catch (Exception e) {
                 emit("HOOK", "module arm failed: " + e);
@@ -453,6 +474,10 @@ public final class Engine {
     /** The running module handles the listen-only gap marker (it logged "caps: gap"). */
     private static volatile boolean moduleGap;
 
+    /** The module logged "disarmed": it has seen the 0, so the 1 that follows will register. */
+    private static volatile boolean moduleSawZero;
+    static final long ARM_SEE_ZERO_MS = 700;
+
     private static void readModuleLog(Process lc) {
         try (BufferedReader r = new BufferedReader(new InputStreamReader(lc.getInputStream()))) {
             String ln;
@@ -469,6 +494,7 @@ public final class Engine {
                 // Only the module code actually running in the NFC service counts: after an APK
                 // update it is the OLD code until the service restarts (a reboot).
                 if (ln.contains("caps: gap")) moduleGap = true;
+                if (ln.contains("disarmed (")) moduleSawZero = true;
                 if (ln.contains("rewrite ok")) {
                     if (!hookActive && !gapBypassed) {
                         hookActive = true;
@@ -774,6 +800,16 @@ public final class Engine {
                 emit("CAPTURE", "ring " + RING + "{0,1,2} (3 x 4 MB)");
             } catch (Exception e) {
                 emit("CAPTURE", "unavailable: " + e);   // diagnostics only; never fatal
+            }
+            try {
+                // threadtime = the same wall clock as namedrop.log and the ring. -r is in KB: 3 x 8 MB, about
+                // 40 min on a busy channel. No -T: the minute already in the buffer comes along too.
+                moseyLog = new ProcessBuilder("logcat", "-v", "threadtime", "-s", "mosey_daemon:V",
+                        "-f", MOSEY_LOG, "-r", "8192", "-n", "3").redirectErrorStream(true)
+                        .redirectOutput(new File("/dev/null")).start();
+                emit("CAPTURE", "mosey_daemon log " + MOSEY_LOG + "{,.1,.2,.3} (8 MB each)");
+            } catch (Exception e) {
+                emit("CAPTURE", "mosey_daemon log unavailable: " + e);
             }
 
             stage = "TLS keystore";

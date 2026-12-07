@@ -34,7 +34,7 @@ OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 SRC="$HP/app/src/main/java/com/namedrop/card/h3"
 "$JAVA_HOME/bin/javac" -nowarn -d "$OUT" -sourcepath "$HP/app/src/main/java" -cp "$CP:$ANDROID_JAR" \
-  "$SRC/NameDropReceiver.java" "$SRC/NameDropSender.java" "$SRC/MdnsPeerWatch.java" "$SRC/AirDropSend.java" "$SRC/AirDropFiles.java" "$HP/tools/SenderCheck.java"
+  "$SRC/NameDropReceiver.java" "$SRC/NameDropSender.java" "$SRC/MdnsPeerWatch.java" "$SRC/AirDropSend.java" "$SRC/AirDropFiles.java" "$HP/tools/SenderCheck.java" "$HP/tools/SenderStallCheck.java"
 # Kwik/receiver chatter is hidden; GREPV='^$' shows everything.
 DEFAULT_GREPV='^(\[|[0-9][0-9]:[0-9][0-9]|.*[Kk]wik)'
 GREPV="${GREPV:-$DEFAULT_GREPV}"
@@ -45,4 +45,9 @@ cp "$REPO/scratchpad/asquic-keys/snapkey-key.pem" "$KEYS/"
 openssl req -new -x509 -key "$KEYS/snapkey-key.pem" -out "$KEYS/snapkey-cert.pem" -days 1 -subj "/CN=sender-test" 2>/dev/null
 "$JAVA_HOME/bin/java" -cp "$OUT:$CP" com.namedrop.card.h3.SenderCheck \
   "$KEYS" "$HP/tools/fixtures/iphone-asquic-announce-20261129.bin" "${HOST:-fe80::1%lo0}" \
+  2>&1 | grep -vE "$GREPV"
+# The 2026-12-06 stalls on mosey0: a connection black-holed after its Initial, a slow but live handshake, and
+# a one-way outage after /Hello (tools/SenderStallCheck.java, with its own control arm).
+"$JAVA_HOME/bin/java" -cp "$OUT:$CP" com.namedrop.card.h3.SenderStallCheck \
+  "$KEYS" "${HOST:-fe80::1%lo0}" \
   2>&1 | grep -vE "$GREPV"

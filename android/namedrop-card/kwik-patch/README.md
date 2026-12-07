@@ -1,4 +1,13 @@
-# Kwik 0.12.1, patched: advertise max_udp_payload_size 1350, accept short Initials
+# Kwik 0.12.1, patched: advertise max_udp_payload_size 1350, accept short Initials, cap the PTO backoff
+
+**Patch 3 (2026-12-06): the probe-timeout backoff is capped at 2^1.** `RecoveryManager` is rebuilt from
+Kwik's own sources jar (`kwik-0.12.1-sources.jar`, SHA-1 checked) with `Math.pow(2, ptoCount)` →
+`Math.pow(2, Math.min(ptoCount, 1))` (both uses), then swapped into the jar. Stock Kwik doubles the probe
+timeout on every probe with no ceiling. On `mosey0` our packets can stop reaching the iPhone for seconds
+while its packets still reach us; the gaps grew to 5–10 s, so a path that had come back sat idle until the
+next probe (one `/Ask` took 19 s). Capped, probes level off at about 0.6–2 s. Test: `scripts/test-sender.sh`
+(outage arm: +65 ms capped vs +1640 ms stock). Evidence: `evidence take pixel-mosey0-oneway-stalls-20261206`.
+`PTO_EXP=…` for another cap.
 
 **Patch 2 (2026-11-28): `InitialPacketMinimumSizeFilter`'s `sipush 1200` becomes `0`**, so the server
 accepts an Initial in a datagram under 1200 B. An iPhone sent its ClientHello as a 1042 B + 1200 B

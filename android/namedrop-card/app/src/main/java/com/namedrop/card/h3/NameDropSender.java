@@ -85,6 +85,23 @@ public final class NameDropSender {
         }
     }
 
+    /**
+     * An unconfirmed connection the iPhone has said NOTHING on for this long is given up and a fresh
+     * one opened. Silence, not slowness: on a lossy mosey0 a healthy handshake can take 2-3 s while
+     * packets keep arriving (18:21:54, 2026-12-06), and a 3 s "not confirmed" timer killed one.
+     */
+    static volatile long silentMs = 2_500;
+    /** ...and one still unconfirmed this long after its connect() returned is given up regardless. */
+    static volatile long unconfirmedCapMs = 8_000;
+    /** The whole budget for /Hello, across connections (the old /Hello timeout). */
+    static volatile long connectBudgetMs = 15_000;
+    /** Send the extra Handshake-level CONNECTION_CLOSE (H3.closeAtHandshakeLevel). Off only in the test's control arm. */
+    static volatile boolean handshakeLevelClose = true;
+    /** System.nanoTime() when the last unconfirmed attempt was abandoned (the desktop test reads it). */
+    static volatile long abandonedAtNanos;
+    /** One attempt's connect() limit (Kwik keeps resending its Initial inside it). */
+    static final long ATTEMPT_CONNECT_MS = 6_000;
+
     /** /Ask waits on the iPhone user (Share / Receive Only), so it gets a long timeout. */
     static volatile long askTimeoutMs = 60_000;
 
@@ -98,8 +115,7 @@ public final class NameDropSender {
         String step = "client";
         H3 c = null;
         try {
-            c = new H3(peer, port, ks, pw);
-            String base = c.authority;
+            String base = hostPart(peer) + ":" + port;
             String tid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
             NSDictionary tidDict = new NSDictionary();
             tidDict.put("id", tid);
@@ -111,11 +127,10 @@ public final class NameDropSender {
             NSDictionary unknown = new NSDictionary();
             unknown.put("unknown", new NSDictionary());
             hello.put("contextType", unknown);
-            step = "QUIC connect";
-            c.connect();
-            log.accept("SEND QUIC + TLS up (client cert = SNAP key 1)");
             step = "/Hello";
-            Resp r = c.post("/Hello", hello, 15_000);
+            Hello hr = connectAndHello(peer, port, ks, pw, hello, log);
+            c = hr.c;
+            Resp r = hr.r;
             o.hello = r.status;
             log.accept("SEND /Hello -> " + o.hello + " (" + r.body.length + " B) " + summary(r.body));
             if (o.hello != 200) return o;
@@ -209,11 +224,10 @@ public final class NameDropSender {
                     + " B in " + (System.nanoTime() - t0) / 1_000_000 + " ms");
 
             step = "client";
-            c = new H3(peer, port, ks, pw);
             String tid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
             NSDictionary tidDict = new NSDictionary();
             tidDict.put("id", tid);
-            log.accept("SEND connecting to " + c.authority + " (peer listener " + peerUuid + "), TransferID " + tid
+            log.accept("SEND connecting to " + hostPart(peer) + ":" + port + " (peer listener " + peerUuid + "), TransferID " + tid
                     + ", files " + items);
             NSDictionary hello = new NSDictionary();
             hello.put("id", tidDict);
@@ -221,11 +235,10 @@ public final class NameDropSender {
             NSDictionary unknown = new NSDictionary();
             unknown.put("unknown", new NSDictionary());
             hello.put("contextType", unknown);
-            step = "QUIC connect";
-            c.connect();
-            log.accept("SEND QUIC + TLS up (client cert = SNAP key 1)");
             step = "/Hello";
-            Resp r = c.post("/Hello", hello, 15_000);
+            Hello hr = connectAndHello(peer, port, ks, pw, hello, log);
+            c = hr.c;
+            Resp r = hr.r;
             o.hello = r.status;
             log.accept("SEND /Hello -> " + o.hello + " (" + r.body.length + " B) " + summary(r.body));
             if (o.hello != 200) return o;
@@ -258,6 +271,84 @@ public final class NameDropSender {
         } finally {
             if (c != null) c.close();
             if (body != null && !body.delete()) body.deleteOnExit();
+        }
+    }
+
+    static final class Hello {
+        final H3 c;
+        final Resp r;
+
+        Hello(H3 c, Resp r) {
+            this.c = c;
+            this.r = r;
+        }
+    }
+
+    /**
+     * Connect and POST /Hello, opening a fresh connection when the current one has stalled.
+     *
+     * Why (2026-12-06 18:08:44, evidence take pixel-sender-handshake-stall-20261206): Kwik's client
+     * connect() returns once WE have sent our Finished, not once the iPhone has seen it. That bump our
+     * Handshake flight never got through mosey0: the iPhone resent its own flight once, then went quiet
+     * (its mDNS kept arriving). We waited 15 s on /Hello; the iPhone sat on "Waiting…". The iPhone itself
+     * recovers from the same thing with a NEW connection (17:31:17 stalled, 17:31:27 completed).
+     *
+     * /Hello goes out at once, as before (it rides 1-RTT as soon as Kwik has the keys); holding it for
+     * HANDSHAKE_DONE cost a round trip on every exchange. The watch runs beside it: an attempt still
+     * unconfirmed after the iPhone has been silent for silentMs (or after unconfirmedCapMs) is closed,
+     * at the Handshake level too (H3.close), and the next one starts, until connectBudgetMs is spent.
+     */
+    static Hello connectAndHello(InetAddress peer, int port, KeyStore ks, char[] pw, NSDictionary hello,
+                                 Consumer<String> log) throws Exception {
+        long deadline = System.currentTimeMillis() + connectBudgetMs;
+        Exception last = null;
+        for (int attempt = 1; ; attempt++) {
+            long left = deadline - System.currentTimeMillis();
+            if (left < 1_000) {
+                throw new IOException("no response to /Hello in " + connectBudgetMs + " ms ("
+                        + (attempt - 1) + " connection(s)); last: " + last);
+            }
+            long a0 = System.currentTimeMillis();
+            H3 c = new H3(peer, port, ks, pw, Math.min(left, ATTEMPT_CONNECT_MS));
+            String why;
+            try {
+                c.connect();
+                long up = System.currentTimeMillis();
+                log.accept("SEND QUIC + TLS up (client cert = SNAP key 1), connection " + attempt + ", "
+                        + (up - a0) + " ms");
+                Future<Resp> f = c.submit("/Hello", hello);
+                boolean said = false;
+                while (true) {
+                    try {
+                        Resp r = f.get(50, TimeUnit.MILLISECONDS);
+                        return new Hello(c, r);
+                    } catch (java.util.concurrent.TimeoutException e) {
+                        // still waiting
+                    }
+                    long now = System.currentTimeMillis();
+                    int st = c.confirmedState();
+                    if (st != 0) {
+                        if (!said && st > 0) {
+                            log.accept("SEND handshake confirmed " + (now - up) + " ms after ours was sent");
+                            said = true;
+                        }
+                        if (now >= deadline) { why = "no /Hello reply"; break; }
+                        continue;   // confirmed (or unreadable): just wait for the reply
+                    }
+                    long quiet = c.msSinceHeard();
+                    if (quiet >= silentMs) { why = "the iPhone silent for " + quiet + " ms"; break; }
+                    if (now - up >= unconfirmedCapMs) { why = "still unconfirmed after " + (now - up) + " ms"; break; }
+                    if (now >= deadline) { why = "budget spent"; break; }
+                }
+                f.cancel(true);
+                last = new IOException(why);
+                log.accept("SEND connection " + attempt + ": handshake not confirmed, " + why
+                        + " - closing it and reconnecting");
+            } catch (Exception e) {
+                last = e;
+                log.accept("SEND connection " + attempt + " failed: " + e);
+            }
+            c.abandon();
         }
     }
 
@@ -324,7 +415,7 @@ public final class NameDropSender {
         });
         private QuicStream control;
 
-        H3(InetAddress peer, int port, KeyStore ks, char[] pw) throws Exception {
+        H3(InetAddress peer, int port, KeyStore ks, char[] pw, long connectMs) throws Exception {
             authority = hostPart(peer) + ":" + port;
             X509Certificate cert = (X509Certificate) ks.getCertificate("snap");
             PrivateKey key = (PrivateKey) ks.getKey("snap", pw);
@@ -341,7 +432,7 @@ public final class NameDropSender {
                     // the desktop test runs Agent15's stock factory and cannot see this).
                     .supportedGroups(java.util.List.of(tech.kwik.agent15.TlsConstants.NamedGroup.x25519,
                             tech.kwik.agent15.TlsConstants.NamedGroup.secp256r1))
-                    .connectTimeout(Duration.ofSeconds(10))
+                    .connectTimeout(Duration.ofMillis(connectMs))
                     .maxIdleTimeout(Duration.ofSeconds(90))
                     .maxOpenPeerInitiatedUnidirectionalStreams(10)
                     .maxOpenPeerInitiatedBidirectionalStreams(0)
@@ -358,6 +449,17 @@ public final class NameDropSender {
         }
 
         Resp post(String path, NSDictionary plist, long timeoutMs) throws Exception {
+            Future<Resp> fut = submit(path, plist);
+            try {
+                return fut.get(timeoutMs, TimeUnit.MILLISECONDS);
+            } catch (java.util.concurrent.TimeoutException e) {
+                fut.cancel(true);
+                throw new IOException("no response to " + path + " in " + timeoutMs + " ms");
+            }
+        }
+
+        /** Send the POST now; the Future completes with the response. */
+        Future<Resp> submit(String path, NSDictionary plist) throws Exception {
             byte[] body = BinaryPropertyListWriter.writeToArray(plist);
             List<Map.Entry<String, String>> h = new ArrayList<>();
             h.add(new AbstractMap.SimpleEntry<>(":method", "POST"));
@@ -381,13 +483,7 @@ public final class NameDropSender {
             out.write(f.toByteArray());
             out.close();   // FIN
 
-            Future<Resp> fut = io.submit(() -> readResponse(s.getInputStream()));
-            try {
-                return fut.get(timeoutMs, TimeUnit.MILLISECONDS);
-            } catch (java.util.concurrent.TimeoutException e) {
-                fut.cancel(true);
-                throw new IOException("no response to " + path + " in " + timeoutMs + " ms");
-            }
+            return io.submit(() -> readResponse(s.getInputStream()));
         }
 
         /**
@@ -463,7 +559,107 @@ public final class NameDropSender {
             }
         }
 
+        /** 1 = confirmed (HANDSHAKE_DONE), 0 = not yet, -1 = Kwik's state cannot be read (then we never reconnect). */
+        int confirmedState() {
+            try {
+                return confirmed() ? 1 : 0;
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                return -1;
+            }
+        }
+
+        /**
+         * About how long since the iPhone last sent us anything on this connection. Kwik's IdleTimer stamps
+         * lastActionTime on every packet received, and again only on the FIRST send after a receive, so
+         * while the iPhone is silent the stamp stays within a few ms of its last packet. 0 if unreadable.
+         */
+        long msSinceHeard() {
+            try {
+                Object t = field(quic, "idleTimer");
+                java.time.Instant at = (java.time.Instant) field(t, "lastActionTime");
+                return at == null ? 0 : java.time.Duration.between(at, java.time.Instant.now()).toMillis();
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                return 0;
+            }
+        }
+
+        boolean confirmed() throws ReflectiveOperationException {
+            Object st = field(quic, "handshakeState");
+            return st != null && "Confirmed".equals(((Enum<?>) st).name());
+        }
+
+        /**
+         * Kwik sends CONNECTION_CLOSE only at its CURRENT encryption level, which for a client is 1-RTT
+         * as soon as its Finished is out. A server that has not received that Finished may not process
+         * 1-RTT (RFC 9001 §5.7), so the iPhone dropped our close (one 26 B short-header packet,
+         * 18:09:03.523) and stayed on "Waiting…". RFC 9000 §10.2.3: before the handshake is confirmed,
+         * also send it in a Handshake packet, as a transport close with APPLICATION_ERROR (0x0c).
+         * Reflection into Kwik 0.12.1 (kwik-patch/); a failure just skips this extra packet.
+         */
+        private void closeAtHandshakeLevel() {
+            if (!handshakeLevelClose) return;
+            try {
+                if (confirmed()) return;
+                Object version = field(quic, "quicVersion");
+                version = version.getClass().getMethod("getVersion").invoke(version);
+                Object frame = tech.kwik.core.frame.ConnectionCloseFrame.class
+                        .getConstructor(version.getClass(), long.class, boolean.class, String.class)
+                        .newInstance(version, 0x0cL, true, "");
+                java.lang.reflect.Method gs = method(quic.getClass(), "getSender");
+                Object sender = gs.invoke(quic);
+                sender.getClass().getMethod("send", tech.kwik.core.frame.QuicFrame.class,
+                        tech.kwik.core.common.EncryptionLevel.class)
+                        .invoke(sender, frame, tech.kwik.core.common.EncryptionLevel.Handshake);
+                sender.getClass().getMethod("flush").invoke(sender);
+                // Kwik's close() can run before the sender thread has picked this frame up and drop it
+                // (1 run in 17 of the stall test). Wait, briefly, until the Handshake queue is empty.
+                Object q = java.lang.reflect.Array.get(field(sender, "sendRequestQueue"),
+                        tech.kwik.core.common.EncryptionLevel.Handshake.ordinal());
+                java.lang.reflect.Method has = q.getClass().getMethod("hasRequests");
+                for (int i = 0; i < 30 && (boolean) has.invoke(q); i++) Thread.sleep(5);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (Exception ignored) {
+            }
+        }
+
+        private static Object field(Object o, String name) throws ReflectiveOperationException {
+            for (Class<?> k = o.getClass(); k != null; k = k.getSuperclass()) {
+                try {
+                    java.lang.reflect.Field f = k.getDeclaredField(name);
+                    f.setAccessible(true);
+                    return f.get(o);
+                } catch (NoSuchFieldException ignored) {
+                }
+            }
+            throw new NoSuchFieldException(name);
+        }
+
+        private static java.lang.reflect.Method method(Class<?> c, String name) throws NoSuchMethodException {
+            for (Class<?> k = c; k != null; k = k.getSuperclass()) {
+                for (java.lang.reflect.Method m : k.getDeclaredMethods()) {
+                    if (m.getName().equals(name) && m.getParameterCount() == 0) {
+                        m.setAccessible(true);
+                        return m;
+                    }
+                }
+            }
+            throw new NoSuchMethodException(name);
+        }
+
+        /** Give up on an unconfirmed attempt: no 2 s wait, the iPhone is not answering it anyway. */
+        void abandon() {
+            abandonedAtNanos = System.nanoTime();
+            closeAtHandshakeLevel();
+            try {
+                quic.close();
+            } catch (Exception ignored) {
+            }
+            io.shutdownNow();
+        }
+
         void close() {
+            closeAtHandshakeLevel();
             try {
                 quic.closeAndWait(Duration.ofSeconds(2));
             } catch (Exception ignored) {
