@@ -17,7 +17,7 @@ import android.widget.FrameLayout;
 /**
  * The NameDrop overlay: a distorted still of the screen with the contact card on top.
  *
- * Host-agnostic on purpose. Put it full-size in an Activity (the demo does) or in an overlay window;
+ * Host-agnostic on purpose. Put it full-size in an Activity or in an overlay window;
  * it draws nothing and intercepts no touches until {@link #onBumpStarted}.
  *
  * Everything on screen is a pure function of "seconds since the bump / the pop / the dismiss"

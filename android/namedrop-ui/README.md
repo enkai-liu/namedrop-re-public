@@ -3,36 +3,11 @@
 Separate from `android/namedrop-card` on purpose. Nothing here touches NFC, AWDL or the network.
 
 - `ui/` — the library. Java, plain `android.*`, **no dependencies**. This is what `namedrop-card` takes.
-- `demo/` — a throwaway app that hosts the library and fires fake events. Never ships.
 - `tools/preview_shader.py` — numpy copy of the shader + timeline; renders a contact sheet from any
   screenshot so the look can be tuned without an emulator. Keep its numbers in step with the Java.
 
-## Run on the emulator
-
-Needs **SDK Platform 35** installed (SDK Manager; the emulator image itself can be API 37) and a
-**JDK between 17 and 23** for Gradle 8.10.2. Current Android Studio bundles JDK 25, which this Gradle
-refuses: in Studio pick "Use JVM 21" when asked; from a terminal point `JAVA_HOME` at a JDK 21, e.g.
-
-```bash
-export JAVA_HOME="$HOME/Library/Java/JavaVirtualMachines/jbr-21.0.11/Contents/Home"   # where Studio put it
-./gradlew :demo:installDebug
-~/Library/Android/sdk/platform-tools/adb shell am start -n com.namedrop.ui.demo/.DemoActivity
-```
-
-Or open this folder in Android Studio and press Run with the `demo` configuration.
-Gradle and AGP versions are kept identical to `android/namedrop-card` on purpose; do not upgrade one alone.
-
-## Fake events
-
-Buttons along the bottom of the demo, or from a terminal:
-
-```bash
-adb shell am broadcast -p com.namedrop.ui.demo -a com.namedrop.ui.demo.EVENT --es e auto
-```
-
-`e` = `auto` (bump, then handshake 0.6 s later) · `bump` · `handshake` · `waiting` · `received` ·
-`failed` · `dismiss` · `grid` (checkerboard backdrop: shows the warp exactly).
-The `-p` is required; without it the broadcast is implicit and silently dropped.
+Build it as part of `android/namedrop-card`, which includes `ui/` as a Gradle module. Gradle and AGP
+versions are kept identical to that app on purpose; do not upgrade one alone.
 
 ## Integrating (namedrop-card side)
 
@@ -55,7 +30,7 @@ Gradle: add `include(":ui")` with `project(":ui").projectDir = file("../namedrop
 namedrop-card's `settings.gradle.kts`, add `id("com.android.library") version "8.6.1" apply false` to its
 root `build.gradle.kts`, and `implementation(project(":ui"))` to `app/build.gradle.kts`.
 
-Minimal wiring (this is all `DemoActivity` does, minus the fake events):
+Minimal wiring:
 
 ```java
 NameDropView overlay = new NameDropView(context);
@@ -81,8 +56,6 @@ What the host has to supply, because the library deliberately does none of it:
 - **Sound follows the ring/notification volume** (`USAGE_ASSISTANCE_SONIFICATION`) and haptics use a
   notification-class usage so they still play when the host is not the foreground app.
   `overlay.feedback().soundEnabled / hapticsEnabled` turn them off.
-
-The demo's card names and numbers are placeholders. Nothing in `ui/` depends on `demo/`.
 
 ## Tuning
 

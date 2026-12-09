@@ -3,8 +3,7 @@ package com.namedrop.ui;
 import android.graphics.Bitmap;
 
 /**
- * The whole integration surface. The host (hce-probe) calls these as the real exchange progresses;
- * the demo app calls the same methods from buttons and adb broadcasts.
+ * The whole integration surface. The host (namedrop-card) calls these as the real exchange progresses.
  *
  * Call every method on the main thread. None of them block.
  *
