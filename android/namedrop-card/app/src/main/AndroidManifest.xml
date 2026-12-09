@@ -109,12 +109,11 @@
         </receiver>
 
 
-        <!-- Lets a take be scripted from adb without rebuilding; see ModeReceiver
-             for the exact adb command (an XML comment cannot contain a double
-             hyphen, so the flags do not belong here). -->
+        <!-- ADB shell holds DUMP; ordinary apps must not change the saved NFC mode. -->
         <receiver
             android:name=".ModeReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:permission="android.permission.DUMP">
             <intent-filter>
                 <action android:name="com.namedrop.card.SET_MODE" />
             </intent-filter>

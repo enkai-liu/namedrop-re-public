@@ -1,9 +1,12 @@
 package com.namedrop.card;
 
 import android.app.Activity;
+import android.content.ContentResolver;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Process;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -27,6 +30,16 @@ public final class ShareActivity extends Activity {
         } else if (Intent.ACTION_SEND_MULTIPLE.equals(in.getAction())) {
             ArrayList<Uri> l = in.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri.class);
             if (l != null) uris.addAll(l);
+        }
+        // Do not let an external caller borrow this app’s access to a file or provider.
+        for (Uri uri : uris) {
+            if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())
+                    || checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    != PackageManager.PERMISSION_GRANTED) {
+                Probe.line("SEND rejected shared URI without a read grant");
+                finish();
+                return;
+            }
         }
         String text = in.getStringExtra(Intent.EXTRA_TEXT);
         final android.content.Context app = getApplicationContext();
