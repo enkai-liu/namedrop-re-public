@@ -1,117 +1,23 @@
 # namedrop-re
 
-An implementation of Apple's NameDrop protocol. Tap an iPhone against a Proxmark3 or an
-Android phone, receive the iPhone's contact card over QUIC, and send one back. On a rooted
-Pixel 9 the whole exchange runs on the phone alone, in both directions, from one button, and the
-same bump can send or receive files (NFC-initiated AirDrop). Once started, NameDrop stays on like on
-an iPhone: bump from the home screen or any app, and the animation plays over whatever is on screen.
+An implementation of Apple's NameDrop protocol on a rooted Pixel 9. Bump an iPhone against the
+Pixel and the two phones exchange contact cards, in both directions, from one button. The same
+bump can send or receive files (NFC-initiated AirDrop). Once started, NameDrop stays on like on an
+iPhone: bump from the home screen or any app, and the animation plays over whatever is on screen.
+Everything runs on the phone: NFC, Google's built-in AWDL stack, and the QUIC/HTTP-3 exchange.
 
 https://github.com/user-attachments/assets/15ed99de-e87d-4f65-9167-f80e8ceb8592
 
-There are two ways to run it:
+> [!WARNING]
+> This needs a rooted phone. Use one you can afford to lose.
+> - Unlocking the bootloader **wipes the phone**.
+> - Root can break Google Wallet and banking apps, and weakens the phone's security.
+> - Leave automatic updates off while patched.
+> - **Never relock the bootloader with a patched image.**
 
-| Setup | NFC card | AWDL + QUIC | Guide |
-|---|---|---|---|
-| **Rooted Pixel only** | Pixel 9 (`namedrop-card` app) | the same app, as root, on Google's built-in AWDL stack | [android/namedrop-card/README.md](android/namedrop-card/README.md#rooted-pixel) |
-| **Linux + card** | Proxmark3 (Iceman fork) or an unrooted Android phone (tested on a Pixel 9) | Linux (I use Ubuntu 24.04) with an AR9271 USB Wi-Fi adapter | this README, plus [firmware/README.md](firmware/README.md) or [android/namedrop-card/README.md](android/namedrop-card/README.md) |
-
-In the Linux setup the NFC card only handles the bump, and the contact exchange runs over AWDL
-on the USB adapter. The AR9271 works but is slow; [docs/hardware.md](docs/hardware.md#wi-fi--monitor-mode-and-frame-injection)
-lists a faster MT7612U option that I haven't verified yet.
-
-The rest of this README covers the Linux setup. For the rooted Pixel, follow its guide.
-
-To read about the protocol, skip to [How it works](#how-it-works).
-
-## Setup
-
-```bash
-git clone https://github.com/enkai-liu/namedrop-re-public.git namedrop-re
-cd namedrop-re
-./scripts/setup-linux.sh      # apt deps, patch and build OWL, create .venv
-./scripts/check-hardware.sh
-```
-
-`setup-linux.sh` can be re-run. It patches OWL with `patches/owl-passive-monitor-fallback.patch`,
-because the AR9271 only supports passive monitor mode and OWL otherwise exits.
-
-## Running it
-
-### 1. Create an identity
-
-The firmware, the TLS certificate and the mDNS name are all generated from one identity, so
-do this first:
-
-```bash
-.venv/bin/python scripts/build-snap-serverinfo.py \
-  --header ~/proxmark3/armsrc/Standalone/hf_namedrop_snap.h    # Android: --header ""
-```
-
-The private key is saved to `scratchpad/snap-identity.json` (gitignored, mode 0600). Re-running
-the script reuses it. `--regenerate` creates a new one, after which you have to rebuild the
-card, re-run step 3, and restart the receivers.
-
-The identity ends up in three places that must match:
-
-| File | Used by |
-|---|---|
-| `hf_namedrop_snap.h` (in your Proxmark3 checkout) | Proxmark3 firmware |
-| `android/namedrop-card/.../SnapBlobs.java` (gitignored) | Android app |
-| `scratchpad/snap-identity.json` | mDNS name and TLS key |
-
-### 2. Set up the card
-
-Proxmark3: follow [firmware/README.md](firmware/README.md). In short, apply
-`patches/proxmark3-standalone-namedrop.patch` to an Iceman checkout, copy in
-`firmware/hf_namedrop.c`, set `STANDALONE=HF_NAMEDROP`, then `make && ./pm3-flash-all`.
-
-Android: follow [android/namedrop-card/README.md](android/namedrop-card/README.md). In short,
-`./gradlew assembleDebug`, `adb install`, and keep the app open in the foreground.
-
-### 3. Create the TLS certificate
-
-```bash
-./scripts/mint-snapkey-cert.sh
-```
-
-This writes a self-signed certificate and key to `scratchpad/asquic-keys/`. iOS only checks
-that the certificate's public key is the one sent over NFC, so subject and issuer are left
-empty, as on a real iPhone. The script fails if the key doesn't match the identity.
-
-### 4. Start AWDL and the receivers
-
-In three terminals:
-
-```bash
-sudo ./scripts/awdl-up.sh                         # AWDL via OWL, Ctrl-C to stop
-.venv/bin/python scripts/mdns-advertise.py        # advertises <uuid>._asquic._udp
-.venv/bin/python scripts/asquic-receiver.py       # QUIC/HTTP-3 server
-```
-
-Both receivers are needed: `asquic-receiver.py` does not do mDNS, and without
-`mdns-advertise.py` the iPhone can't find it.
-
-Check that you're discoverable before bumping:
-
-```bash
-.venv/bin/python scripts/receiver-preflight.py    # exit 0 = ready
-```
-
-If OWL restarts, `awdl0` is recreated and the advertiser silently stops working even though
-the process is still running. Restart it and re-run the preflight.
-
-### 5. Bump
-
-Proxmark3: unlock the iPhone, hold its top edge to the antenna, and tap Share on the NameDrop
-prompt.
-
-Android: keep the iPhone on its home screen with no share sheet open. Tap the iPhone's top
-edge against the phone's NFC antenna every few seconds instead of holding it there. On a Pixel
-the antenna is in the middle of the back, and it works best with the Pixel on top. See
-[the app's README](android/namedrop-card/README.md#4-bump).
-
-Received cards are saved to `received/`. The card sent back is `samples/contact.vcf`; pass
-`--vcard` to `asquic-receiver.py` to use your own.
+Can't or don't want to root? The bump can also be answered by a Proxmark3 or an unrooted Android phone,
+with the exchange running on a Linux machine with a USB Wi-Fi adapter. That setup is slower and
+takes more parts; see [docs/linux-setup.md](docs/linux-setup.md).
 
 ## How it works
 
@@ -126,6 +32,9 @@ QUIC  iPhone connects to [fe80::...]:60192, ALPN h3, TLS 1.3, no SNI
 TLS   iOS accepts our certificate because its public key matches key 1
 HTTP3 POST /Hello, POST /Ask, POST /Exchange (their vCard in, ours out)
 ```
+
+After an exchange the iPhone often switches to being the NFC card, and the roles flip: the Pixel
+reads it, and connects to the iPhone's own `_asquic` listener as the QUIC client.
 
 <details>
 <summary>Terms</summary>
@@ -143,19 +52,77 @@ HTTP3 POST /Hello, POST /Ask, POST /Exchange (their vCard in, ours out)
 
 </details>
 
-### No Apple trust needed
+More in [Protocol notes](#protocol-notes) below, and the app side in
+[android/namedrop-card/README.md](android/namedrop-card/README.md#how-it-works).
 
-iOS doesn't validate a certificate chain. It accepts any certificate whose public key matches
-the one sent in ServerInfo key 1, and since you generated that key, a self-signed certificate
-works. No Apple ID, keychain extraction, or Mac is involved.
+## What you need
 
-### What isn't fully tested
+- A **Pixel 9**, bootloader unlocked and rooted with Magisk. Other Pixels with Google's `mosey`
+  AWDL stack probably work, but are untested. Read the warning at the top first.
+- [Vector](https://github.com/JingMatrix/Vector) (the maintained LSPosed) for the NFC hook.
+  Recommended, not required: see [step 4](android/namedrop-card/README.md#4-enable-the-nfc-hook) of the app setup.
+- An **iPhone** (tested on iOS 26.6.x).
+- A computer with `adb`, the Android SDK, JDK 17 (Android Studio's bundled JBR works), and
+  Python 3 with `cryptography`.
 
-The firmware change that first got iOS to select the boop applet changed three things at
-once: it added the NameDrop-TCI frame, stopped answering iOS's NDEF read, and sent fewer ECP
-frames per burst. I haven't isolated which of these matters, and haven't tried swapping the
-order of the two frames. [firmware/hf_namedrop.c](firmware/hf_namedrop.c) lists the tests
-that would.
+**Tested on:** Pixel 9 (Android 17), Magisk v31.1, against iPhones on iOS 26.6.x. In the last test
+run, six bumps in a row each completed a full bidirectional exchange, about one every five seconds.
+
+## Quick start
+
+```bash
+git clone https://github.com/enkai-liu/namedrop-re-public.git namedrop-re && cd namedrop-re
+python3 -m pip install cryptography
+python3 scripts/build-snap-serverinfo.py --header "" && ./scripts/mint-snapkey-cert.sh   # your identity + TLS cert
+./android/namedrop-card/flupke-patch/build.sh && ./android/namedrop-card/kwik-patch/build.sh
+cd android/namedrop-card && ./gradlew assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Then, on the phone:
+
+1. Allow **NameDrop Card** in Magisk → Superuser.
+2. Run the two `adb` grants that keep NameDrop on in the background.
+3. Recommended: enable the app as an LSPosed module in Vector, for fewer missed bumps.
+
+The details for each, and what to re-run if you regenerate your identity, are in the app's
+[Setup](android/namedrop-card/README.md#setup).
+
+## Using it
+
+### Contacts
+
+1. Open **NameDrop Card**, set your card with **Edit** (it needs a phone number or an email: an
+   iPhone keeps only cards that carry one), and tap **Start NameDrop**. **NameDrop then stays on,
+   like on an iPhone:** close the app, use any other app or the home screen, and bump. It runs from a
+   foreground service ("NameDrop is on" notification, with **Stop**), only while the screen is on and
+   unlocked, and comes back after a reboot.
+2. iPhone: unlocked, AirDrop on **Contacts Only** (the default) or Everyone, any screen **without a
+   share sheet up** (a share sheet makes it the *sender* of a file: see [Files](#files)).
+3. Bump the iPhone's top edge against the **middle of the Pixel's back**, where its NFC antenna is.
+   Tap **Share** on the iPhone when NameDrop appears. The Pixel shows the iPhone's card; **Save to
+   Contacts** keeps it. **Receive Only** works on either phone, as between two iPhones: the Pixel
+   sends its card only after you tap Share, and shows "Contact Shared" when the iPhone chose Receive
+   Only.
+4. Bump again whenever you like. Exchanges back to back work.
+
+Keep **Quick Share closed** (split screen counts: Google Play services then takes the NFC card slot
+and answers the bump itself) and the **Wi-Fi hotspot off** (it blocks the AWDL link).
+
+### Files
+
+The same bump also moves files, as NFC-initiated AirDrop. Switch the home screen to **Files**.
+
+- **iPhone → Pixel:** on the iPhone, share something, tap AirDrop, keep the share sheet open and
+  bump. There is no prompt on either phone; the file lands in `Download/AirDrop`.
+- **Pixel → iPhone:** tap **Send a file…** (or Android Share → **NameDrop to iPhone**), then bump an
+  iPhone on its home screen and accept on the iPhone.
+
+### When it doesn't work
+
+See [Logs](android/namedrop-card/README.md#logs) and
+[Troubleshooting](android/namedrop-card/README.md#troubleshooting) in the app's README.
+
+## Protocol notes
 
 ### AWDL on a Pixel
 
@@ -165,6 +132,12 @@ link by calling Google's `IMoseyService` directly, announce our `_asquic` instan
 routing rule the link is missing, and run the QUIC/HTTP-3 receiver in Java on the phone.
 Details in [android/namedrop-card/README.md](android/namedrop-card/README.md#how-it-works).
 
+### No Apple trust needed
+
+iOS doesn't validate a certificate chain. It accepts any certificate whose public key matches
+the one sent in ServerInfo key 1, and since you generated that key, a self-signed certificate
+works. No Apple ID, keychain extraction, or Mac is involved.
+
 ### Why not a PN532
 
 The bump needs a device that acts as an NFC card. A PN532 can only be a reader, so the iPhone
@@ -172,16 +145,24 @@ shows the NameDrop animation and then waits at "Keep Holding Nearby to Share" in
 Android's host card emulation is a card, and an ordinary app can send ECP frames by briefly
 switching to reader mode. More in [docs/hardware.md](docs/hardware.md).
 
+### What isn't fully tested
+
+The firmware change that first got iOS to select the boop applet changed three things at
+once: it added the NameDrop-TCI frame, stopped answering iOS's NDEF read, and sent fewer ECP
+frames per burst. I haven't isolated which of these matters, and haven't tried swapping the
+order of the two frames. [firmware/hf_namedrop.c](firmware/hf_namedrop.c) lists the tests
+that would.
+
 ## Layout
 
 ```
-firmware/    Proxmark3 standalone mode (GPL-3.0)
 android/     namedrop-card: the Pixel app (NFC card and reader; as root also AWDL + QUIC)
              namedrop-ui: the NameDrop animation library the app's "iOS" look uses
-scripts/     setup, AWDL, identity and cert generation, receivers, preflight, tests
-docs/        hardware notes, ECP frame reference
-patches/     OWL patch (applied by setup-linux.sh), Proxmark3 Makefile patch, Flupke patch
-samples/     the contact card sent back
+scripts/     identity and cert generation, tests; for the Linux setup also AWDL, receivers, preflight
+docs/        Linux setup, hardware notes, ECP frame reference
+firmware/    Proxmark3 standalone mode for the Linux setup (GPL-3.0)
+patches/     Flupke patch; for the Linux setup an OWL patch and a Proxmark3 Makefile patch
+samples/     the contact card the Linux receiver sends back
 ```
 
 Code comments refer to test runs by name (e.g. `asquic-quic-connect-20260814`). Those captures
@@ -194,7 +175,7 @@ aren't published; the comment states the result.
 | AWDL | [seemoo-lab/owl](https://github.com/seemoo-lab/owl) |
 | NFC ECP | [kormax/apple-enhanced-contactless-polling](https://github.com/kormax/apple-enhanced-contactless-polling) |
 | Proxmark3 | [RfidResearchGroup/proxmark3](https://github.com/RfidResearchGroup/proxmark3) |
-| QUIC / HTTP-3 | [aiortc/aioquic](https://github.com/aiortc/aioquic), and on Android [ptrd/kwik](https://github.com/ptrd/kwik) + [ptrd/flupke](https://github.com/ptrd/flupke) |
+| QUIC / HTTP-3 | [ptrd/kwik](https://github.com/ptrd/kwik) + [ptrd/flupke](https://github.com/ptrd/flupke) on Android, [aiortc/aioquic](https://github.com/aiortc/aioquic) on Linux |
 
 ## License
 

@@ -75,7 +75,7 @@ val namedropRes = tasks.register<Sync>("namedropRes") {
         val missing = listOf(File(keys, "snapkey-cert.pem"), File(keys, "snapkey-key.pem")).filter { !it.exists() }
         if (missing.isNotEmpty()) throw GradleException(
             "missing " + missing.joinToString() + "\n  -> run scripts/build-snap-serverinfo.py " +
-            "and scripts/mint-snapkey-cert.sh first (android/namedrop-card/README.md)")
+            "and scripts/mint-snapkey-cert.sh first (android/namedrop-card/README.md, Setup)")
     }
     from(keys) { include("snapkey-cert.pem", "snapkey-key.pem") }
     into(layout.buildDirectory.dir("generated/namedrop-res/namedrop"))

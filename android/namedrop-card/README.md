@@ -1,32 +1,24 @@
 # `namedrop-card` — NameDrop on an Android phone
 
-This app makes a Pixel do NameDrop with an iPhone. It works in two setups:
+This app makes a Pixel do NameDrop with an iPhone. On a rooted Pixel it does everything: the NFC
+bump, the AWDL link, the QUIC/HTTP-3 exchange, in both directions, behind one button. On an
+unrooted phone it is only the NFC card, and the exchange runs on Linux.
 
-| Setup | What the app does | Needs |
-|---|---|---|
-| **Rooted Pixel** (recommended) | everything: the NFC bump, the AWDL link, the QUIC/HTTP-3 exchange, in both directions, behind one button | Pixel 9 rooted with Magisk, [Vector](https://github.com/JingMatrix/Vector) (LSPosed) for the NFC hook |
-| **Unrooted phone + Linux** | the NFC bump only; the exchange runs on Linux with an AR9271 | Android 15+, the [main README](../../README.md)'s Linux setup |
+- **Quick start and use (rooted Pixel):** the [main README](../../README.md#quick-start).
+- **Unrooted phone + Linux:** [docs/linux-setup.md](../../docs/linux-setup.md).
+
+This page has the full rooted setup, logs, troubleshooting, and how the app works.
 
 ```
 iPhone ──NFC bump──▶ Pixel: this app's HCE card / reader     SNAP: key 1 + listener UUID
 iPhone ◀─AWDL/QUIC─▶ Pixel: mosey0 + our receiver / client   (rooted)   or   Linux + AR9271
 ```
 
-**Tested on:** Pixel 9 (Android 17), rooted with Magisk v31.1, against iPhones on iOS 26.6.x. In
-the last test run, six bumps in a row each completed a full bidirectional exchange, about one
-every five seconds.
+## Setup
 
-## Rooted Pixel
+Read the rooting warning at the top of the [main README](../../README.md) first.
 
-### Requirements
-
-- A Pixel 9 (other Pixels with Google's `mosey` AWDL stack probably work, untested), bootloader
-  unlocked and rooted with Magisk. **Unlocking the bootloader wipes the phone.** Leave automatic
-  system updates off while patched, and never relock the bootloader with a patched image.
-- A computer with `adb`, the Android SDK, a JDK 17 (Android Studio's bundled JBR works),
-  and Python 3 with `cryptography`.
-
-### Build and install
+### 1. Build and install
 
 From the repo root:
 
@@ -39,13 +31,18 @@ python3 scripts/build-snap-serverinfo.py --header ""   # your SNAP identity -> S
 cd android/namedrop-card && ./gradlew assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The build copies your TLS keypair (`scratchpad/asquic-keys/`) into the APK, and stops with a
-clear message if it is missing. Your identity, keys and the generated
-`SnapBlobs.java` are all gitignored. Re-run the first two commands and rebuild together
-whenever you regenerate the identity, because the NFC half and the TLS half must match.
+The identity's private key is saved to `scratchpad/snap-identity.json` (gitignored, mode 0600),
+and the build copies the TLS keypair (`scratchpad/asquic-keys/`) into the APK, stopping with a
+clear message if it is missing. Your identity, keys and the generated `SnapBlobs.java` are all
+gitignored. If you regenerate the identity (`--regenerate`), re-run the two identity commands and
+rebuild together: the NFC half and the TLS half must match.
 
-Then on the phone, **Magisk → Superuser → allow "NameDrop Card"**. Magisk v31 does not prompt;
-without the grant, Start shows `SU_DENIED`.
+### 2. Grant root
+
+On the phone, **Magisk → Superuser → allow "NameDrop Card"**. Magisk v31 does not prompt; without
+the grant, Start shows `SU_DENIED`.
+
+### 3. Grant background access
 
 Two grants for always-on NameDrop (both over adb, no root; re-grant after an uninstall):
 
@@ -57,11 +54,12 @@ adb shell appops set com.namedrop.card SYSTEM_ALERT_WINDOW allow                
 Without the first, NameDrop works only while the app is on screen; without the second, a bump in
 another app still exchanges cards, with a notification instead of the animation.
 
-**The NFC hook: enable the app as an LSPosed module.** The APK is also an LSPosed module carrying
-the NFC hook (Java + a small native library), loaded into the NFC service at boot. Without it
-NameDrop still works, on a slower timing with more missed bumps, and only while the app is on
-screen if Google Wallet is installed. Tested with [Vector](https://github.com/JingMatrix/Vector)
-v2.2 (the maintained LSPosed, renamed):
+### 4. Enable the NFC hook
+
+The APK is also an LSPosed module carrying the NFC hook (Java + a small native library), loaded
+into the NFC service at boot. Without it NameDrop still works, on a slower timing with more missed
+bumps, and only while the app is on screen if Google Wallet is installed. Tested with Vector v2.2:
+
 1. Magisk → Settings → **Zygisk on**, reboot.
 2. Install the Vector **Release** zip in Magisk → Modules → Install from storage, reboot.
 3. In the Vector manager → Modules → **NameDrop Card**: enable it and tick
@@ -71,38 +69,7 @@ v2.2 (the maintained LSPosed, renamed):
 
 Start then logs `HOOK active rm-listen+gap (LSPosed module)` within a second.
 
-### Use
-
-1. Open **NameDrop Card**, set your card with **Edit** (it needs a phone number or an email: an iPhone keeps only cards that carry one), and tap **Start NameDrop**. A few seconds
-   later the NFC hook is in (`HOOK active rm-listen` in the log); bumps work before that too, just
-   less reliably. **NameDrop then stays on, like on an iPhone:** close the app, use any other app or
-   the home screen, and bump. It runs from a foreground service ("NameDrop is on" notification, with
-   **Stop**), only while the screen is on and unlocked, and comes back after a reboot. The bump
-   animation plays over whatever is on screen.
-2. iPhone: unlocked, AirDrop on **Contacts Only** (the default) or Everyone, any screen **without a share sheet up** (a share
-   sheet makes it the *sender* of a file: see [Files](#files)).
-3. Bump the iPhone's top edge against the **middle of the Pixel's back**, where its NFC antenna is.
-   Tap **Share** on the iPhone when NameDrop appears. The Pixel shows the iPhone's card; **Save to
-   Contacts** keeps it. **Receive Only** works on either phone, as between two iPhones: the Pixel sends
-   its card only after you tap Share, and shows "Contact Shared" when the iPhone chose Receive Only.
-4. Bump again whenever you like. Exchanges back to back work.
-
-Keep **Quick Share closed** (split screen counts: Google Play services then takes the NFC card
-slot and answers the bump itself) and the **Wi-Fi hotspot off** (it blocks the AWDL link).
-
-### Files
-
-The same bump also moves files, as NFC-initiated AirDrop. Switch the home screen to **Files**.
-
-- **iPhone → Pixel:** on the iPhone, share something, tap AirDrop, keep the share sheet open and
-  bump. There is no prompt on either phone; the file lands in `Download/AirDrop`.
-- **Pixel → iPhone:** tap **Send a file…** (or Android Share → **NameDrop to iPhone**), then bump an
-  iPhone on its home screen and accept on the iPhone. While a file is queued the Pixel steers the
-  iPhone into the NFC card role (through the ECP payload) and does not offer a contact exchange.
-
-Both run over the same HTTP/3 `_asquic` connection as NameDrop (`/Hello`, `/Ask`, `/Upload`).
-
-### Logs
+## Logs
 
 `adb logcat -s NDHCE`, or, for anything older than a minute (logcat's buffer is small), the app's
 own rolling log: `adb shell run-as com.namedrop.card cat files/logs/namedrop.log`. A good bump in
@@ -120,38 +87,19 @@ guard at work:     HOOK_GUARD {"ev":"drop",…,"card_ms":11}
 To see the iPhone's side, cable it to a Mac and run `sudo ./scripts/iphone-log-collect.sh 2` after
 a bump; read `nfcd`, `rapportd` and `sharingd` from the archive with `log show --archive`.
 
-### Troubleshooting
+## Troubleshooting
 
 | Symptom | Cause |
 |---|---|
 | `SU_DENIED` | Grant the app in Magisk → Superuser. |
-| `HOOK unavailable: LSPosed/Vector is not installed` | Install Vector and enable the module (see Build and install). Without the hook it still works, with more misses. |
+| `HOOK unavailable: LSPosed/Vector is not installed` | Install Vector and enable the module (see [step 4](#4-enable-the-nfc-hook)). Without the hook it still works, with more misses. |
 | `HOOK failed: LSPosed module without its native half` | The module loaded but its native library did not: check the Vector log (`/data/adb/lspd/log/modules_*.log`) for `NDHOOK` lines. The app runs unhooked meanwhile. |
 | Start fails with a `NullPointerException` from `IMoseyService.start` | The Wi-Fi hotspot is on. Turn it off. |
 | Works in the app, "Hold closer to share" from the home screen | Google Wallet keeps the NFC chip in observe mode when we are not on screen, and observe mode never answers. The LSPosed module refuses observe mode while NameDrop is on (`observe mode forced OFF at arm`); without the module, keep the app open. Reboot after updating the module. |
-| `NAMEDROP background reader mode` missing / NameDrop stops when you leave the app | `WRITE_SECURE_SETTINGS` is not granted (see Build and install). |
+| `NAMEDROP background reader mode` missing / NameDrop stops when you leave the app | `WRITE_SECURE_SETTINGS` is not granted (see [step 3](#3-grant-background-access)). |
 | `LINK_DOWN` then `LINK_UP … (re-raised)` | The system dropped `mosey0`; the engine brings it back by itself in ~3 s. |
 | Only `D2760000850101` selects, never boop | iOS reads the Pixel as a plain tag. Check Quick Share is closed and you're bumping mid-body. |
 | ServerInfo label `com.apple.airdrop.sharesheet` (248 B) | The iPhone had a share sheet up: it sends a file instead of exchanging cards. |
-
-## Unrooted phone + Linux
-
-The phone is only the NFC card here; the Linux machine serves the exchange. Build as above but
-skip the LSPosed module (the hook needs root), and build `SnapBlobs.java` **on the Linux receiver** so
-both halves share one identity (copy `SnapBlobs.java` to the build machine if it differs). Bring
-up the Linux receivers as in steps 3 and 4 of the [main README](../../README.md#running-it).
-
-Arm the card over adb (the app persists this across restarts):
-
-```bash
-adb shell am broadcast -p com.namedrop.card -a com.namedrop.card.SET_MODE \
-    --es mode emit_cycle --ei on_ms 500 --ei off_ms 2000 --ei nd_per_ad 3 --ez answer_ndef false
-```
-
-Keep the app in the foreground (it is only a card while on screen). **Tap, don't park:** touch,
-lift a few cm, come back every 3–5 s. Unrooted, the phone can emit the ECP frame or be a card but
-not both at once, so it alternates (0.5 s emitting, 2 s listening), and a tap in the wrong window
-reads as a tag. Expect several taps per exchange.
 
 ## How it works
 

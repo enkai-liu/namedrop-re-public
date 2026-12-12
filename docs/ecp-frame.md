@@ -6,7 +6,7 @@ ECP is Apple's extension to ISO 14443-A polling. A reader broadcasts an extra fr
 polling, before any card is selected, telling nearby Apple devices what kind of field this is
 (Apple Pay, transit, AirDrop, NameDrop...). For NameDrop, it is what makes iOS treat our card
 as a peer and select the boop AID instead of reading it as an NFC tag (most likely; see
-[the README](../README.md#the-ecp-line-is-the-least-isolated-claim-here)).
+[the README](../README.md#what-isnt-fully-tested)).
 
 ## Frame layout
 

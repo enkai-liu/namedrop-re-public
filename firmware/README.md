@@ -84,8 +84,8 @@ somewhere to go**: it resolves `<uuid>._asquic._udp` and opens QUIC. If nothing 
 you get NDEF fall-backs and a phone that sits at "Waiting".
 
 Bring up **both** `scripts/mdns-advertise.py` and `scripts/asquic-receiver.py` on the Linux
-box — keyed to this same SNAP identity — before you spend a bump. See the main
-[README](../README.md).
+box — keyed to this same SNAP identity — before you spend a bump. See
+[docs/linux-setup.md](../docs/linux-setup.md).
 
 ## Licensing
 

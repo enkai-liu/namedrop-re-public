@@ -1,17 +1,30 @@
 # Hardware
 
-Three things, plus an iPhone. The radio stack runs on a **Linux PC or Raspberry Pi** —
-macOS can't do this, and stock Android has no API for the AWDL/QUIC leg. The exception is a
-**rooted Pixel 9**, which replaces all three: see [NFC — or an Android phone is the card](#nfc--or-an-android-phone-is-the-card).
+## Rooted Pixel (main setup)
+
+| Part | Role |
+|---|---|
+| **Pixel 9**, rooted with Magisk | Everything: the NFC card and reader, AWDL (Google's own `mosey` stack), and the QUIC exchange. Other Pixels with `mosey` probably work, untested. |
+| **iPhone** | The peer. Tested on iOS 26.6.x. |
+| A computer with `adb` | To build and install the app. |
+
+Nothing else. Setup is in the [main README](../README.md#quick-start). The Pixel's NFC coil is
+**mid-body** on the back, not at the top edge like an iPhone's.
+
+## Linux setup
+
+Without a rootable Pixel, three parts replace it (setup in [linux-setup.md](linux-setup.md)).
+The radio stack runs on a **Linux PC or Raspberry Pi**: macOS can't do this, and stock Android
+has no API for the AWDL/QUIC leg.
 
 | Part | Cost | Role |
 |---|---|---|
-| **Atheros AR9271 USB Wi-Fi** | ~$20 | AWDL. The one part with no substitute, short of a rooted Pixel. |
-| **Proxmark3** *or* an **Android phone** | ~$50–90 / — | The card. Answers the NFC bump. |
+| **Atheros AR9271 USB Wi-Fi** | ~$20 | AWDL. |
+| **Proxmark3** *or* an **unrooted Android phone** | ~$50–90 / — | The card. Answers the NFC bump. |
 | **Linux PC / Raspberry Pi** | — | Runs OWL and the two receiver processes. |
 | **iPhone, iOS 17+** | — | The peer. |
 
-## Wi-Fi — monitor mode *and* frame injection
+### Wi-Fi — monitor mode *and* frame injection
 
 OWL will not run without both. This is the part people get wrong.
 
@@ -49,7 +62,7 @@ auto-detects `ath9k_htc`, so pass the interface with `-i` (`check-hardware.sh` w
 
 `scripts/check-hardware.sh` verifies the adapter is attached and bound to `ath9k_htc`.
 
-## NFC — the Proxmark3 is the card
+### NFC — the Proxmark3 is the card
 
 A bump is an **ISO-DEP card transaction**, not a broadcast. After the ECP frames the phone
 halts the peer, wakes it, anticollision-selects it and sends `SELECT-AID`. So the device
@@ -65,11 +78,11 @@ Any Proxmark3 that runs the [Iceman fork](https://github.com/RfidResearchGroup/p
 works. See [../firmware/README.md](../firmware/README.md) to build and flash the standalone
 mode.
 
-## NFC — or an Android phone is the card
+### NFC — or an unrooted Android phone is the card
 
 An unrooted Android phone can replace the Proxmark3. Host card emulation makes it a
 selectable ISO-DEP card, and the reader-mode polling-loop annotation puts the ECP frames on
-the air. See [../android/namedrop-card/README.md](../android/namedrop-card/README.md).
+the air. See [linux-setup.md](linux-setup.md#2-set-up-the-card).
 
 | Requirement | Why |
 |---|---|
@@ -78,15 +91,14 @@ the air. See [../android/namedrop-card/README.md](../android/namedrop-card/READM
 | No root | The app toggles between emitting and being a card. Only doing both at once needs privilege. |
 
 Unrooted, the phone does the NFC half only and still needs the AR9271 + Linux machine for AWDL
-and QUIC. **Rooted, a Pixel 9 needs neither:** it uses Google's own AWDL stack (`mosey`) for the
-link. See [../android/namedrop-card/README.md](../android/namedrop-card/README.md#rooted-pixel).
+and QUIC. Rooted, a Pixel 9 needs neither: see [Rooted Pixel](#rooted-pixel-main-setup).
 
 Pixel antenna placement differs from an iPhone's: the coil is **mid-body** on the back.
 
 > Avoid the **ACR122U**. It is PN532-based, but its CCID firmware wraps the chip and blocks
 > the raw framing this needs.
 
-## Quick self-check
+### Quick self-check
 
 ```bash
 ./scripts/check-hardware.sh
