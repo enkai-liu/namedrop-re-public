@@ -92,21 +92,11 @@ final class NameDropControl {
         return hookPending;
     }
 
-    /** The live hook is the Frida script, which implements the listen-only gap (GAP_HEX). */
+    /** The live hook implements the listen-only gap (GAP_HEX). */
     private static volatile boolean hookKnowsGap;
 
     static boolean hookKnowsGap() {
         return hookKnowsGap;
-    }
-    /**
-     * The Engine is about to attach Frida to the NFC service, which freezes it. Until the hook is up
-     * (or has failed), the cycle keeps reader mode OFF so the Pixel's default polling, with Apple's
-     * "ignore" ECP frame, is what stays on the air (see Engine.INJECT_SETTLE_MS).
-     */
-    private static volatile boolean injecting;
-
-    static boolean isInjecting() {
-        return injecting;
     }
     private static volatile File lastCardFile;
 
@@ -238,7 +228,7 @@ final class NameDropControl {
     static synchronized void engage(Context ctx, Listener l) {
         if (proc != null) return;
         // The card half: the arm that completed every Pixel exchange so far.
-        // Until the hook is decided (~1.4 s with Frida), run the hooked cycle with NO default-frame
+        // Until the hook is decided (the LSPosed module answers within a second), run the hooked cycle with NO default-frame
         // window: an iPhone that hears the Pixel's default 6A01CF0000 first treats us as a tag and
         // keeps that verdict for the whole field (2026-11-29 19:02:40: heard 0.35 s before the hook
         // went live; it spoiled that tap and the next). Unhooked, the card cannot answer while
@@ -443,8 +433,8 @@ final class NameDropControl {
             case "LINK_DOWN": state = "LINK_DOWN"; break;
             // The Engine re-raises a dropped link by itself (2026-12-06): back to Ready.
             case "LINK_UP": if ("LINK_DOWN".equals(state)) state = "READY"; break;
-            case "ERROR": case "SU_DENIED": state = "ERROR"; injecting = false; endHookPending(); break;
-            case "STOPPED": case "EXITED": state = "OFF"; hooked = false; injecting = false; rootEmitting = false; endHookPending(); break;
+            case "ERROR": case "SU_DENIED": state = "ERROR"; endHookPending(); break;
+            case "STOPPED": case "EXITED": state = "OFF"; hooked = false; rootEmitting = false; endHookPending(); break;
             case "EMITTER":
                 if (detail.startsWith("started")) {
                     rootEmitting = true;
@@ -456,27 +446,19 @@ final class NameDropControl {
                 break;
             case "EMITTER_ERROR": rootEmitting = false; break;
             case "HOOK":
-                if (detail.startsWith("preparing to inject")) injecting = true;
-                else if (!detail.startsWith("injecting") && !detail.startsWith("activation guard")) injecting = false;
                 if (detail.startsWith("active")) {
                     // Hooked, the card stays selectable while emitting, so the OFF window no
                     // longer buys card time; shorten it for more bursts per minute.
                     // Not TakeConfig.save()d: a relaunch must come back on the unhooked timing.
                     hooked = true;
                     hookPending = false;
-                    hookKnowsGap = true;   // the Frida hook handles the listen-only gap marker
+                    hookKnowsGap = true;   // the hook handles the listen-only gap marker
                     EcpEmitter.setCycle(hookedOnMs, hookedOffMs);
                     EcpEmitter.setNamedropPerAirdrop(ND_PER_AD);
                 } else if (detail.startsWith("failed") || detail.startsWith("unavailable")) {
                     // No hook this run: back to the unhooked toggle, whose OFF phase is the card.
                     endHookPending();
                 }
-                break;
-            case "HOOK_STUCK":
-                injecting = false;
-                // A leftover Frida agent: this inject cannot succeed, so stop waiting for it now
-                // rather than at the 15 s timeout. The Engine's "HOOK failed" follows.
-                endHookPending();
                 break;
             case "HOOK_LOST":
             case "HOOK_BYPASSED":

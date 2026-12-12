@@ -236,10 +236,6 @@ public final class Engine {
             disarmModule();
             emit("HOOK", "module disarmed");
         }
-        if (hook != null && hook.isAlive()) {
-            hook.destroy();
-            emit("HOOK", "detached");
-        }
         if (gapLog != null) gapLog.destroy();
         if (ring != null && ring.isAlive()) {
             ring.destroy();
@@ -277,21 +273,6 @@ public final class Engine {
         return top;
     }
 
-    // ---- the NFC coexist hook (scripts/frida/nfc-coexist-hook.js, variant rm-listen) ----------
-    // Injected into com.google.android.nfc with frida-inject, so the card can emit ECP AND stay an
-    // HCE card at once (PM3: 0/39 -> 37/37 answered). Optional: if frida-inject is not on the device
-    // or the hook does not come up, the app stays on the unhooked CYCLE 500/2000 timing.
-    // Install the injector with scripts/install-frida-inject.sh. Stopping the engine kills
-    // frida-inject, which detaches and restores the NFC service's own implementation.
-    static final String FRIDA_INJECT = "/data/local/tmp/frida-inject";
-    /** touch it to run the hook WITHOUT the activation guard (the A/B control). */
-    static final String NO_GUARD = "/data/local/tmp/namedrop/no-guard";
-    static final long HOOK_TIMEOUT_MS = 15_000;
-    /** Longer than the app's longest cycle phase (ON 500 ms), so its next tick has dropped reader mode. */
-    static final long INJECT_SETTLE_MS = 700;
-    private static Process hook;
-    private static volatile boolean hookActive;
-
     // ---- a still of the screen for the always-on overlay (BumpOverlay) ----------------------------
     // An app cannot read another app's pixels; root can. `still <path> <uid>`: screencap writes raw
     // RGBA (no PNG encode, ~100 ms) to <path>.tmp, owned by <uid>, then renames it into place.
@@ -326,6 +307,9 @@ public final class Engine {
         });
     }
 
+    /** The NFC hook (the LSPosed module, below) is rewriting discovery: hooked timing. */
+    private static volatile boolean hookActive;
+
     // ---- the ECP emit cycle, run here as uid 0 (always-on step 1, the project notes) --
     // Opt-in: `touch /data/local/tmp/namedrop/root-emit`. Without the file the app's Activity drives
     // the cycle as before. With it, the Engine owns reader mode (a uid-0 caller is never reset when
@@ -358,11 +342,11 @@ public final class Engine {
         }
     }
 
-    // ---- preferred: the LSPosed module (xposed/NfcCoexistModule + cpp/nd_nfc_hook.cpp) ----------
-    // The same rm-listen hook, already loaded into the NFC service by LSPosed; it acts only while
-    // debug.namedrop.hook=1. We arm it, then read its NDHOOK logcat lines: "rewrite ok" = active.
-    // No NDHOOK line at all within MODULE_TIMEOUT_MS = no module installed -> the Frida path below.
-    // A module that answers but cannot work is NOT backed up by Frida: two hooks on one ArtMethod.
+    // ---- the NFC coexist hook: the LSPosed module (xposed/NfcCoexistModule + cpp/nd_nfc_hook.cpp) --
+    // Loaded into com.google.android.nfc by LSPosed at boot, so the card can emit ECP AND stay an HCE
+    // card at once (PM3: 0/39 -> 37/37 answered). It acts only while debug.namedrop.hook=1. We arm
+    // it, then read its NDHOOK logcat lines: "rewrite ok" = active. Optional: without the module the
+    // app stays on the unhooked CYCLE 500/2000 timing.
     static final String HOOK_PROP = "debug.namedrop.hook";
     static final long MODULE_TIMEOUT_MS = 8_000;
     private static Process moduleLog;
@@ -392,8 +376,7 @@ public final class Engine {
 
     private static void startHook() {
         if (!moduleMaybeLoaded()) {
-            emit("HOOK", "LSPosed not installed -- frida-inject straight away");
-            startFridaHook();
+            emit("HOOK", "unavailable: LSPosed/Vector is not installed -- unhooked timing");
             return;
         }
         try {
@@ -404,8 +387,7 @@ public final class Engine {
             // Reset first (2026-12-06). The module logs "armed" (and resets its counters) only when it
             // SEES the switch change, at an enableDiscovery call. An Engine killed without its shutdown
             // (an app reinstall) leaves the prop at 1, and a quick restart sets 1 again: the module saw
-            // no change, stayed silent, and the old fallback injected Frida ON TOP of it (two hooks on
-            // one ArtMethod; the NFC service then crashed in frida-agent on Stop, 17:10:00).
+            // no change and stayed silent.
             // The app's cycle makes enableDiscovery calls every few hundred ms while the screen is on.
             sh("setprop " + HOOK_PROP + " 0");
             emit("HOOK", "arming the LSPosed module (" + HOOK_PROP + "=1) once the screen is on");
@@ -413,9 +395,8 @@ public final class Engine {
             rd.setDaemon(true);
             rd.start();
         } catch (Exception e) {
-            emit("HOOK", "module arm failed: " + e + " -- trying frida-inject");
+            emit("HOOK", "failed: module arm: " + e + " -- unhooked timing");
             disarmModule();
-            startFridaHook();
             return;
         }
         // The module notices the switch only at an enableDiscovery call, and the NFC stack makes none
@@ -455,13 +436,11 @@ public final class Engine {
             try { Thread.sleep(MODULE_TIMEOUT_MS); } catch (InterruptedException ignored) { }
             if (stopped || hookActive) return;
             if (!modulePresent) {
-                // ⛔ NEVER Frida on top of an installed LSPosed/Vector framework: if our module is
-                // loaded but silent (screen off: no enableDiscovery calls yet), two hooks on one
-                // method crash the NFC service. Stay armed and keep listening; the module's first
-                // "rewrite ok" switches us to hooked timing (readModuleLog). Frida stays the path only
-                // when no framework is installed at all (moduleMaybeLoaded() == false).
+                // Our module may be loaded but silent (screen off: no enableDiscovery calls yet).
+                // Stay armed and keep listening; the module's first "rewrite ok" switches us to
+                // hooked timing (readModuleLog).
                 emit("HOOK", "unavailable: the LSPosed module has not answered in " + MODULE_TIMEOUT_MS / 1000
-                        + " s (screen off, or the module is not enabled) -- unhooked timing until it does; no Frida");
+                        + " s (screen off, or the module is not enabled) -- unhooked timing until it does");
             } else {
                 disarmModule();
                 emit("HOOK", "failed: LSPosed module answered but made no rewrite -- unhooked timing");
@@ -516,112 +495,6 @@ public final class Engine {
         try { sh("setprop " + HOOK_PROP + " 0"); } catch (Exception ignored) { }
         moduleArmed = false;
         if (moduleLog != null) moduleLog.destroy();
-    }
-
-    // ---- fallback: Frida ------------------------------------------------------------------------
-    private static void startFridaHook() {
-        File inj = new File(FRIDA_INJECT);
-        if (!inj.canExecute()) {
-            emit("HOOK", "unavailable: " + FRIDA_INJECT + " missing (run scripts/install-frida-inject.sh) -- unhooked timing");
-            return;
-        }
-        try {
-            String pid = sh("pidof com.google.android.nfc").trim().split("\\s+")[0];
-            if (pid.isEmpty()) throw new IllegalStateException("com.google.android.nfc not running");
-            File js = new File("/data/local/tmp/namedrop/nfc-coexist-hook.js");
-            js.getParentFile().mkdirs();
-            try (InputStream in = res("nfc-coexist-hook.js"); java.io.FileOutputStream o = new java.io.FileOutputStream(js)) {
-                in.transferTo(o);
-            }
-            // The activation guard (nfc-coexist-hook.js) is on unless NO_GUARD exists: the A/B switch,
-            // no rebuild needed. Off = byte-for-byte the hook that ran before the guard existed.
-            boolean guard = !new File(NO_GUARD).exists();
-            emit("HOOK", "activation guard " + (guard ? "ON" : "OFF (" + NO_GUARD + ")"));
-            // Evidence for the stuck-agent case: a Frida agent already mapped into the NFC service
-            // before we inject. Logged only, never acted on: whether a clean detach always unmaps
-            // the agent is unverified, so this alone is not a verdict (the "cancelled" error is).
-            String agent = leftoverAgent(pid);
-            if (!agent.isEmpty()) emit("HOOK_LOG", "frida agent already mapped in nfc pid " + pid + ": " + agent);
-            // Attaching freezes the NFC service (~1.3 s usually; 13 s on the first inject after a
-            // reboot, 2026-12-02 21:10:09-22). The NFCC keeps polling with its last configuration,
-            // and our ECP annotation is only a burst on each re-arm, so a frozen service leaves a
-            // type-A field with NO Apple ECP on the air: an iPhone takes it for a payment terminal
-            // and opens Apple Wallet (iPhone nfcd CategoryFromField=0x0 at Pixel ~21:10:18.5).
-            // So the app first drops reader mode: the Pixel's default polling carries Apple's
-            // "ignore" ECP frame (6A01CF0000), which tells an iPhone not to show a payment card.
-            emit("HOOK", "preparing to inject: app drops reader mode first (" + INJECT_SETTLE_MS + " ms)");
-            Thread.sleep(INJECT_SETTLE_MS);
-            Process h = new ProcessBuilder(FRIDA_INJECT, "-p", pid, "-s", js.getPath(),
-                    "-P", "{\"variant\":\"rm-listen\",\"guard\":" + guard + "}")
-                    .redirectErrorStream(true).start();
-            hook = h;
-            emit("HOOK", "injecting into com.google.android.nfc pid " + pid);
-            final boolean[] stuck = {false};
-            Thread rd = new Thread(() -> {
-                boolean java = false, nat = false;
-                int other = 0;
-                long rewrites = 0;
-                try (BufferedReader r = new BufferedReader(new InputStreamReader(h.getInputStream()))) {
-                    String ln;
-                    while ((ln = r.readLine()) != null) {
-                        // the project notes trap (1): a frida-inject killed mid-script leaves its agent
-                        // loaded in the NFC service, and every later inject fails "Operation was
-                        // cancelled". Only a reboot clears it (never kill the NFC service: trap 3).
-                        // Say so once, instead of a bare "frida-inject exited 1".
-                        if (!hookActive && !stuck[0] && isStuckAgentError(ln)) {
-                            stuck[0] = true;
-                            emit("HOOK_STUCK", "a leftover Frida agent is blocking the hook (" + ln.trim()
-                                    + ") -- reboot the phone; unhooked timing until then");
-                        }
-                        if (ln.contains("\"ev\":\"installed\"")) java = true;
-                        if (ln.contains("\"installed\":true")) nat = true;
-                        if (!hookActive && !gapBypassed && java && nat) {
-                            hookActive = true;
-                            emit("HOOK", "active rm-listen (nfc pid " + pid + ")");
-                            emitterTiming();
-                        }
-                        if (ln.contains("\"ev\":\"rewrite\"") && (++rewrites == 1 || rewrites % 50 == 0)) {
-                            emit("HOOK_REWRITES", String.valueOf(rewrites));
-                        }
-                        // The card-session guard (nfc-coexist-hook.js): surface every defer/reapply,
-                        // so a take log shows when a re-arm was held off a live activation.
-                        if (ln.contains("\"ev\":\"drop\"") || ln.contains("\"ev\":\"guard_stale\"")
-                                || ln.contains("\"ev\":\"guard\"")) {
-                            emit("HOOK_GUARD", ln.substring(ln.indexOf('{')));
-                        }
-                        if (ln.contains("\"ev\":\"deopt\"")) emit("HOOK_LOG", ln.substring(ln.indexOf('{')));
-                        if (!ln.contains("NFCHOOK") && other++ < 20) emit("HOOK_LOG", ln);
-                    }
-                } catch (Exception ignored) {
-                }
-                int code = -1;
-                try { code = h.waitFor(); } catch (InterruptedException ignored) { }
-                boolean was = hookActive;
-                hookActive = false;
-                if (!stopped) emit(was ? "HOOK_LOST" : "HOOK", (was ? "" : "failed: ") + "frida-inject exited " + code
-                        + (stuck[0] ? " (stuck agent, reboot needed)" : ""));
-                if (!stopped) emitterTiming();
-            }, "hook-reader");
-            rd.setDaemon(true);
-            rd.start();
-            Thread to = new Thread(() -> {
-                try { Thread.sleep(HOOK_TIMEOUT_MS); } catch (InterruptedException ignored) { }
-                // Not after a bypass: the script DID install (hookActive went false only because the
-                // gap watch caught the NFC service going around it), and killing frida-inject
-                // mid-script can leave its agent stuck in the NFC service until a reboot.
-                // Never kill it here. A kill while the script is still running leaves its agent stuck
-                // in the NFC service, and every later Start runs unhooked until a reboot (2026-12-02
-                // 21:24-21:30, "frida agent already mapped"). Run unhooked; if it does come up late,
-                // the reader thread switches us to hooked, and Stop detaches it as usual.
-                if (!hookActive && !gapBypassed && h.isAlive()) {
-                    emit("HOOK", "failed: not installed after " + HOOK_TIMEOUT_MS / 1000 + " s -- unhooked timing (frida-inject left running)");
-                }
-            }, "hook-timeout");
-            to.setDaemon(true);
-            to.start();
-        } catch (Exception e) {
-            emit("HOOK", "failed: " + e);
-        }
     }
 
     // ---- gap watch: the listen-only gap must turn polling OFF ------------------------------------
@@ -686,26 +559,6 @@ public final class Engine {
             }
         } catch (Exception ignored) {
         }
-    }
-
-    /** frida-inject's error when a previous agent is still loaded in the target (case-insensitive). */
-    static boolean isStuckAgentError(String ln) {
-        return ln.toLowerCase(java.util.Locale.ROOT).contains("operation was cancelled");
-    }
-
-    /** Distinct frida-agent mappings in the process's maps, comma-joined; "" if none or unreadable. */
-    private static String leftoverAgent(String pid) {
-        java.util.TreeSet<String> hits = new java.util.TreeSet<>();
-        try (BufferedReader r = new BufferedReader(new java.io.FileReader("/proc/" + pid + "/maps"))) {
-            String ln;
-            while ((ln = r.readLine()) != null) {
-                if (!ln.contains("frida-agent")) continue;
-                int sp = ln.lastIndexOf(' ');
-                hits.add(ln.substring(sp + 1));
-            }
-        } catch (Exception ignored) {
-        }
-        return String.join(", ", hits);
     }
 
     /** Load the user's card (written by the app's editor); fall back to the built-in one. */

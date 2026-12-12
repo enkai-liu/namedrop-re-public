@@ -178,8 +178,7 @@ switching to reader mode. More in [docs/hardware.md](docs/hardware.md).
 firmware/    Proxmark3 standalone mode (GPL-3.0)
 android/     namedrop-card: the Pixel app (NFC card and reader; as root also AWDL + QUIC)
              namedrop-ui: the NameDrop animation library the app's "iOS" look uses
-scripts/     setup, AWDL, identity and cert generation, receivers, preflight, tests;
-             frida/: the NFC-service hook the rooted app injects
+scripts/     setup, AWDL, identity and cert generation, receivers, preflight, tests
 docs/        hardware notes, ECP frame reference
 patches/     OWL patch (applied by setup-linux.sh), Proxmark3 Makefile patch, Flupke patch
 samples/     the contact card sent back

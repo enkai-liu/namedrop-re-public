@@ -4,7 +4,7 @@ This app makes a Pixel do NameDrop with an iPhone. It works in two setups:
 
 | Setup | What the app does | Needs |
 |---|---|---|
-| **Rooted Pixel** (recommended) | everything: the NFC bump, the AWDL link, the QUIC/HTTP-3 exchange, in both directions, behind one button | Pixel 9 rooted with Magisk, [Frida](https://frida.re)'s `frida-inject` |
+| **Rooted Pixel** (recommended) | everything: the NFC bump, the AWDL link, the QUIC/HTTP-3 exchange, in both directions, behind one button | Pixel 9 rooted with Magisk, [Vector](https://github.com/JingMatrix/Vector) (LSPosed) for the NFC hook |
 | **Unrooted phone + Linux** | the NFC bump only; the exchange runs on Linux with an AR9271 | Android 15+, the [main README](../../README.md)'s Linux setup |
 
 ```
@@ -24,7 +24,7 @@ every five seconds.
   unlocked and rooted with Magisk. **Unlocking the bootloader wipes the phone.** Leave automatic
   system updates off while patched, and never relock the bootloader with a patched image.
 - A computer with `adb`, the Android SDK, a JDK 17 (Android Studio's bundled JBR works),
-  Python 3 with `cryptography`, and Node.js (for the Frida hook bundle).
+  and Python 3 with `cryptography`.
 
 ### Build and install
 
@@ -36,13 +36,11 @@ python3 scripts/build-snap-serverinfo.py --header ""   # your SNAP identity -> S
 ./scripts/mint-snapkey-cert.sh                         # your _asquic TLS cert, from that identity
 ./android/namedrop-card/flupke-patch/build.sh          # patched HTTP/3 library
 ./android/namedrop-card/kwik-patch/build.sh            # patched QUIC library
-./scripts/frida/build-hook.sh                          # the NFC hook bundle (npm)
-./scripts/install-frida-inject.sh                      # frida-inject onto the phone
 cd android/namedrop-card && ./gradlew assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The build copies your TLS keypair (`scratchpad/asquic-keys/`) and the hook bundle into the APK,
-and stops with a clear message if either is missing. Your identity, keys and the generated
+The build copies your TLS keypair (`scratchpad/asquic-keys/`) into the APK, and stops with a
+clear message if it is missing. Your identity, keys and the generated
 `SnapBlobs.java` are all gitignored. Re-run the first two commands and rebuild together
 whenever you regenerate the identity, because the NFC half and the TLS half must match.
 
@@ -59,11 +57,11 @@ adb shell appops set com.namedrop.card SYSTEM_ALERT_WINDOW allow                
 Without the first, NameDrop works only while the app is on screen; without the second, a bump in
 another app still exchanges cards, with a notification instead of the animation.
 
-**Recommended: run the NFC hook as an LSPosed module instead of through Frida.** The APK is also an
-LSPosed module carrying the same hook (Java + a small native library). Loaded at boot, it needs no
-attach (which can freeze the NFC service for seconds) and leaves no agent behind to get stuck; the
-app uses it when present and falls back to `frida-inject` otherwise. Tested with
-[Vector](https://github.com/JingMatrix/Vector) v2.2 (the maintained LSPosed, renamed):
+**The NFC hook: enable the app as an LSPosed module.** The APK is also an LSPosed module carrying
+the NFC hook (Java + a small native library), loaded into the NFC service at boot. Without it
+NameDrop still works, on a slower timing with more missed bumps, and only while the app is on
+screen if Google Wallet is installed. Tested with [Vector](https://github.com/JingMatrix/Vector)
+v2.2 (the maintained LSPosed, renamed):
 1. Magisk → Settings → **Zygisk on**, reboot.
 2. Install the Vector **Release** zip in Magisk → Modules → Install from storage, reboot.
 3. In the Vector manager → Modules → **NameDrop Card**: enable it and tick
@@ -127,21 +125,19 @@ a bump; read `nfcd`, `rapportd` and `sharingd` from the archive with `log show -
 | Symptom | Cause |
 |---|---|
 | `SU_DENIED` | Grant the app in Magisk → Superuser. |
-| `HOOK unavailable: /data/local/tmp/frida-inject missing` | Run `scripts/install-frida-inject.sh`. Without the hook it still works, with more misses. |
+| `HOOK unavailable: LSPosed/Vector is not installed` | Install Vector and enable the module (see Build and install). Without the hook it still works, with more misses. |
 | `HOOK failed: LSPosed module without its native half` | The module loaded but its native library did not: check the Vector log (`/data/adb/lspd/log/modules_*.log`) for `NDHOOK` lines. The app runs unhooked meanwhile. |
-| `HOOK failed … Operation was cancelled` | An earlier frida-inject was killed mid-script and left its agent loaded. **Reboot** the phone; don't kill the NFC service. |
 | Start fails with a `NullPointerException` from `IMoseyService.start` | The Wi-Fi hotspot is on. Turn it off. |
 | Works in the app, "Hold closer to share" from the home screen | Google Wallet keeps the NFC chip in observe mode when we are not on screen, and observe mode never answers. The LSPosed module refuses observe mode while NameDrop is on (`observe mode forced OFF at arm`); without the module, keep the app open. Reboot after updating the module. |
 | `NAMEDROP background reader mode` missing / NameDrop stops when you leave the app | `WRITE_SECURE_SETTINGS` is not granted (see Build and install). |
 | `LINK_DOWN` then `LINK_UP … (re-raised)` | The system dropped `mosey0`; the engine brings it back by itself in ~3 s. |
 | Only `D2760000850101` selects, never boop | iOS reads the Pixel as a plain tag. Check Quick Share is closed and you're bumping mid-body. |
 | ServerInfo label `com.apple.airdrop.sharesheet` (248 B) | The iPhone had a share sheet up: it sends a file instead of exchanging cards. |
-| Anything got worse after an update | Try without the activation guard: `adb shell su -c 'touch /data/local/tmp/namedrop/no-guard'`, then NameDrop off and on (`rm` the file to undo). |
 
 ## Unrooted phone + Linux
 
 The phone is only the NFC card here; the Linux machine serves the exchange. Build as above but
-skip the Frida steps (the hook needs root), and build `SnapBlobs.java` **on the Linux receiver** so
+skip the LSPosed module (the hook needs root), and build `SnapBlobs.java` **on the Linux receiver** so
 both halves share one identity (copy `SnapBlobs.java` to the build machine if it differs). Bring
 up the Linux receivers as in steps 3 and 4 of the [main README](../../README.md#running-it).
 
@@ -195,13 +191,12 @@ handshake, announced only from then on, with a TTL-0 goodbye for the previous on
 (SNAP key 1) stays the same.
 
 **The NFC hook (root).** Android can't ask for "poll with an annotation AND stay a card": the
-framework disables listening in reader mode. `scripts/frida/nfc-coexist-hook.js`, injected into
-`com.google.android.nfc` with `frida-inject` (or the same hook as an LSPosed module,
-`xposed/NfcCoexistModule.java` + `cpp/nd_nfc_hook.cpp`), rewrites that one discovery configuration so the
-Pixel emits and stays a card. It also carries an **activation guard**: the app re-arms reader mode
-several times a second, and a re-arm landing just after an iPhone activates the card used to tear
-the handshake down; while an activation is live, the guard drops the app's re-arms at the binder
-entry (it never calls back into the NFC stack). Detaching the hook restores the stock code.
+framework disables listening in reader mode. The LSPosed module (`xposed/NfcCoexistModule.java` +
+`cpp/nd_nfc_hook.cpp`), loaded into `com.google.android.nfc`, rewrites that one discovery
+configuration so the Pixel emits and stays a card, and turns the app's listen-only gap into polling
+off. It also refuses observe mode while NameDrop is on (Google Wallet would otherwise mute the card
+in the background). It acts only while the engine runs (`debug.namedrop.hook=1`); otherwise every
+call passes straight through to the stock code.
 
 **Always on (`NameDropService`).** A foreground service owns the engine and the emit cycle
 (`CycleDriver`). Reader mode normally belongs to a resumed Activity, but NfcService accepts it from

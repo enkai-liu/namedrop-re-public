@@ -60,8 +60,5 @@ scratchpad/asquic-keys/
 
 # Built by android/namedrop-card/kwik-patch/build.sh.
 android/namedrop-card/kwik-patch/kwik-0.12.1-namedrop.jar
-# The NFC hook bundle (scripts/frida/build-hook.sh) and its npm deps.
-scripts/frida/node_modules/
-scripts/frida/nfc-coexist-hook.bundle.js
 # Native build state of any Android project.
 android/**/.cxx/

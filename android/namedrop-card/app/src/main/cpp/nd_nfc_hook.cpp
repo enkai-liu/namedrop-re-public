@@ -1,5 +1,5 @@
 // Native half of the LSPosed NFC coexist module (xposed/NfcCoexistModule.java). It is the module
-// port of scripts/frida/nfc-coexist-hook.js, variant rm-listen.
+// port of the NFC coexist hook (first a Frida script), variant rm-listen.
 //
 // It replaces libnfc_nci_jni.so's NFA_DisableListening(). While the Java hook is inside OUR
 // rewritten doEnableDiscovery (reader mode + host routing + our ECP annotation), the call is

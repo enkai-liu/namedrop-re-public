@@ -118,8 +118,8 @@ public final class HomeScreen extends FrameLayout {
     private long peerAt, receivedAt, failAt;
     /** The iPhone's /Exchange came without a card (it chose Receive Only). */
     private long noCardAt;
-    /** The NFC hook is blocked by a leftover Frida agent until the phone reboots (Engine HOOK_STUCK). */
-    private boolean hookStuck;
+    /** The NFC service went around the hook until the phone reboots (Engine HOOK_BYPASSED). */
+    private boolean hookBypassed;
 
     // ---- Files mode ----
     /** The latest file saved to Download/AirDrop: {uri, mime, name, bytes}; null = none yet. */
@@ -404,14 +404,13 @@ public final class HomeScreen extends FrameLayout {
             case "FILE_ERROR":
                 fail("A file arrived but couldn't be saved: " + shorten(detail));
                 break;
-            case "HOOK_STUCK":
             case "HOOK_BYPASSED":
                 // Not a failure: NameDrop still runs, on the slower unhooked timing. It lasts until
                 // a reboot, so the hint stays (across Stop/Start) until a hook comes up again.
-                hookStuck = true;
+                hookBypassed = true;
                 break;
             case "HOOK":
-                if (detail.startsWith("active")) hookStuck = false;
+                if (detail.startsWith("active")) hookBypassed = false;
                 break;
             case "ERROR":
             case "SU_DENIED":
@@ -534,7 +533,7 @@ public final class HomeScreen extends FrameLayout {
             s = "Keep holding them together.";
         } else {
             t = "Hold near an iPhone";
-            s = hookStuck
+            s = hookBypassed
                     ? "Restart your phone for faster taps. Until then it still works, but may take several tries."
                     : "Touch the top of the iPhone to the middle of your phone's back. Tap again if nothing happens.";
         }
@@ -580,7 +579,7 @@ public final class HomeScreen extends FrameLayout {
         if ("STOPPING".equals(st)) return new String[]{"Stopping…", ""};
         if (receivingFile(now)) return new String[]{"Receiving…", shorten(askSummary)};
         if (sess) return new String[]{"iPhone found", "Keep holding them together."};
-        return new String[]{"Ready for AirDrop", hookStuck
+        return new String[]{"Ready for AirDrop", hookBypassed
                 ? "Restart your phone for faster taps. Until then it still works, but may take several tries."
                 : "On the iPhone: Share → AirDrop, sheet open. Touch its top to the middle of your phone's back."};
     }

@@ -11,11 +11,11 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * LSPosed module: the durable port of scripts/frida/nfc-coexist-hook.js, variant rm-listen.
- * With it, the Pixel emits our ECP annotation AND stays an HCE card at once (PM3, Frida version:
- * 0/39 -> 37/37 SELECTs answered). Runs inside com.google.android.nfc (scope: res/values/xposed.xml).
+ * LSPosed module: the NFC coexist hook, variant rm-listen (first prototyped as a Frida script).
+ * With it, the Pixel emits our ECP annotation AND stays an HCE card at once (PM3: 0/39 -> 37/37
+ * SELECTs answered). Runs inside com.google.android.nfc (scope: res/values/xposed.xml).
  *
- * Same two moves as the Frida hook:
+ * Two moves:
  *  1. Java: wrap NativeNfcManager.enableDiscovery(params, restart). If the params carry a tech-A
  *     annotation (only our app sets one), call native doEnableDiscovery with reader mode ON, host
  *     routing forced ON and low-power OFF, instead of the framework's choice.
@@ -51,7 +51,7 @@ public final class NfcCoexistModule implements IXposedHookLoadPackage {
     static final String TAG = "NDHOOK";
     /** Capabilities, logged on load and on arm. Keep "caps: gap" in step with root/Engine. */
     static final String CAPS = "caps: gap, observe-off";
-    /** The app's listen-only gap marker, "NDGAP\0" (EcpEmitter.GAP_ANNOTATION_HEX, the Frida hook's GAP_HEX). */
+    /** The app's listen-only gap marker, "NDGAP\0" (EcpEmitter.GAP_ANNOTATION_HEX). */
     static final byte[] GAP = {0x4e, 0x44, 0x47, 0x41, 0x50, 0x00};
 
     static native boolean nativeInstalled();

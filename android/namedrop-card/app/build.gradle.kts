@@ -23,10 +23,9 @@ android {
         }
     }
 
-    // Two per-user inputs the root engine loads from the APK, copied in at build time from where the
-    // repo's scripts put them (both gitignored, so no identity ever lands in the repo):
-    //  - namedrop/snapkey-{cert,key}.pem: your _asquic TLS keypair (scripts/mint-snapkey-cert.sh);
-    //  - namedrop/nfc-coexist-hook.js: the bundled NFC hook (scripts/frida/build-hook.sh).
+    // A per-user input the root engine loads from the APK, copied in at build time from where the
+    // repo's scripts put it (gitignored, so no identity ever lands in the repo):
+    //  - namedrop/snapkey-{cert,key}.pem: your _asquic TLS keypair (scripts/mint-snapkey-cert.sh).
     sourceSets["main"].resources.srcDir(layout.buildDirectory.dir("generated/namedrop-res"))
 
     buildTypes {
@@ -70,17 +69,15 @@ dependencies {
 }
 
 val repoRoot = rootProject.file("../..")
-val namedropRes = tasks.register<Copy>("namedropRes") {
+val namedropRes = tasks.register<Sync>("namedropRes") {
     val keys = File(repoRoot, "scratchpad/asquic-keys")
-    val hook = File(repoRoot, "scripts/frida/nfc-coexist-hook.bundle.js")
     doFirst {
-        val missing = listOf(File(keys, "snapkey-cert.pem"), File(keys, "snapkey-key.pem"), hook).filter { !it.exists() }
+        val missing = listOf(File(keys, "snapkey-cert.pem"), File(keys, "snapkey-key.pem")).filter { !it.exists() }
         if (missing.isNotEmpty()) throw GradleException(
-            "missing " + missing.joinToString() + "\n  -> run scripts/build-snap-serverinfo.py, " +
-            "scripts/mint-snapkey-cert.sh and scripts/frida/build-hook.sh first (android/namedrop-card/README.md)")
+            "missing " + missing.joinToString() + "\n  -> run scripts/build-snap-serverinfo.py " +
+            "and scripts/mint-snapkey-cert.sh first (android/namedrop-card/README.md)")
     }
     from(keys) { include("snapkey-cert.pem", "snapkey-key.pem") }
-    from(hook) { rename { "nfc-coexist-hook.js" } }
     into(layout.buildDirectory.dir("generated/namedrop-res/namedrop"))
 }
 tasks.named("preBuild") { dependsOn(namedropRes) }

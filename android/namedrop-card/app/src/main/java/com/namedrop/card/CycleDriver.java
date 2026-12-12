@@ -27,8 +27,6 @@ final class CycleDriver {
     private final ReaderSlot slot;
     private final Hooks hooks;
     private boolean cyclePhaseOn = false;
-    /** The cycle is parked with reader mode off for a Frida injection (NameDropControl.isInjecting). */
-    private boolean injectHold;
     /** Parked by mayEmit() == false, with reader mode cleared. */
     private boolean gateHold;
     private boolean running;
@@ -95,24 +93,6 @@ final class CycleDriver {
                 gateHold = false;
                 cyclePhaseOn = false;   // resume with a burst at once
                 Probe.line("EMIT cycle RESUMED - screen on and unlocked");
-            }
-            // Frida is attaching to the NFC service and may freeze it for seconds: hold reader mode
-            // OFF (the default polling's "ignore" frame keeps Apple Wallet shut), and make no NFC
-            // calls at all until the hook is up, so the main thread never blocks on the frozen service.
-            if (NameDropControl.isInjecting() && !NameDropHceService.isInSession()) {
-                if (!injectHold) {
-                    injectHold = true;
-                    Probe.line("EMIT cycle HELD - reader mode off while the hook is injected");
-                    EcpEmitter.cycleOff(slot);
-                    hooks.onReaderModeDropped("inject-hold");
-                    cyclePhaseOn = false;
-                }
-                handler.postDelayed(this, 100);
-                return;
-            }
-            if (injectHold) {
-                injectHold = false;
-                Probe.line("EMIT cycle RESUMED after the hook injection");
             }
             if (cyclePhaseOn) {
                 // The OFF switch is a discovery reconfiguration too, and it tears down an active

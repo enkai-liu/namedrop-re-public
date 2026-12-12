@@ -292,7 +292,7 @@ public final class EcpEmitter {
      * and forces polling off for every later reader mode ("active polling is forced to disable now",
      * 0 "enable polling" in 5 s) until a flags-0 call, which airs the default frame (dexdump of
      * NfcNciApexGoogle@372038780, measured 19:23). Instead we send an ordinary tech-A reader mode
-     * carrying the GAP annotation, and the hook (nfc-coexist-hook.js, GAP_HEX) turns exactly that
+     * carrying the GAP annotation, and the hook (xposed/NfcCoexistModule, GAP) turns exactly that
      * into native discovery with polling OFF and HCE listening ON. Only with the hook live: unhooked,
      * the marker would be polled onto the air, so then we re-arm our frame.
      */
