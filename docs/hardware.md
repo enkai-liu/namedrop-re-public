@@ -9,7 +9,8 @@
 | A computer with `adb` | To build and install the app. |
 
 Nothing else. Setup is in the [main README](../README.md#quick-start). The Pixel's NFC coil is
-**mid-body** on the back, not at the top edge like an iPhone's.
+just below the camera bar, not at the top edge like an iPhone's: see
+[Where to bump](../README.md#where-to-bump).
 
 ## Linux setup
 
@@ -93,7 +94,8 @@ the air. See [linux-setup.md](linux-setup.md#2-set-up-the-card).
 Unrooted, the phone does the NFC half only and still needs the AR9271 + Linux machine for AWDL
 and QUIC. Rooted, a Pixel 9 needs neither: see [Rooted Pixel](#rooted-pixel-main-setup).
 
-Pixel antenna placement differs from an iPhone's: the coil is **mid-body** on the back.
+Pixel antenna placement differs from an iPhone's: the coil is just below the camera bar. See
+[Where to bump](../README.md#where-to-bump).
 
 > Avoid the **ACR122U**. It is PN532-based, but its CCID firmware wraps the chip and blocks
 > the raw framing this needs.

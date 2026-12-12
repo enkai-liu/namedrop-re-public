@@ -104,9 +104,8 @@ the process is still running. Restart it and re-run the preflight.
 prompt.
 
 **Unrooted Android phone:** keep the iPhone on its home screen with no share sheet open.
-**Tap, don't park:** touch the iPhone's top edge to the middle of the phone's back (where a
-Pixel's NFC antenna is), lift a few cm, and come back every 3–5 s. It works best with the Pixel on
-top. Unrooted, the phone can emit the ECP frame or be a card but not both at once, so it alternates
+Line the phones' NFC antennas up as in [Where to bump](../README.md#where-to-bump).
+**Tap, don't park:** touch, lift a few cm, and come back every 3–5 s. Unrooted, the phone can emit the ECP frame or be a card but not both at once, so it alternates
 (0.5 s emitting, 2 s listening), and a tap in the wrong window reads as a tag. Expect several taps
 per exchange.
 

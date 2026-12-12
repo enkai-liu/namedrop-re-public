@@ -89,6 +89,15 @@ The details for each, and what to re-run if you regenerate your identity, are in
 
 ## Using it
 
+### Where to bump
+
+NFC reaches only a few centimetres, so the two phones' antennas must overlap.
+
+- **iPhone:** antenna at the top edge. **Pixel 9:** just below the camera bar.
+- Hold the Pixel on top, back to back, with the bottom of its camera bar at the iPhone's top edge.
+- Thick or metal cases, magnetic wallets and ring holders can block it.
+- Nothing happening? Pull the phones apart and bump again, shifting a centimetre or two if needed.
+
 ### Contacts
 
 1. Open **NameDrop Card**, set your card with **Edit** (it needs a phone number or an email: an
@@ -98,8 +107,7 @@ The details for each, and what to re-run if you regenerate your identity, are in
    unlocked, and comes back after a reboot.
 2. iPhone: unlocked, AirDrop on **Contacts Only** (the default) or Everyone, any screen **without a
    share sheet up** (a share sheet makes it the *sender* of a file: see [Files](#files)).
-3. Bump the iPhone's top edge against the **middle of the Pixel's back**, where its NFC antenna is.
-   Tap **Share** on the iPhone when NameDrop appears. The Pixel shows the iPhone's card; **Save to
+3. Bump the phones as in [Where to bump](#where-to-bump). Tap **Share** on the iPhone when NameDrop appears. The Pixel shows the iPhone's card; **Save to
    Contacts** keeps it. **Receive Only** works on either phone, as between two iPhones: the Pixel
    sends its card only after you tap Share, and shows "Contact Shared" when the iPhone chose Receive
    Only.
