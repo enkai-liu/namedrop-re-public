@@ -50,7 +50,6 @@ public final class DemoHost implements HomeScreen.Host {
     @Override public long lastRedirectAt() { return 0; }
     @Override public File lastCardFile() { return card; }
     @Override public void cardChanged() { }
-    @Override public void openConsole() { }
     @Override public void pickPhoto() { }
     @Override public void pickFileToSend() { }
 

@@ -8,8 +8,7 @@
   shouldDefaultToObserveMode=false: in observe mode the NFCC listens without replying.
 
   No polling-loop filters: a registered pattern makes the NFCC consume matching frames and report
-  them to no one, even for other apps, while this app is installed. To restore, set
-  REGISTER_POLLING_FILTERS true in MainActivity and declare them here.
+  them to no one, even for other apps, while this app is installed.
 -->
 <host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/service_desc"

@@ -9,11 +9,7 @@ import android.content.Intent;
  * manifest receivers don't get it, and it still reports success.
  *
  *   adb shell am broadcast -p com.namedrop.card \
- *       -a com.namedrop.card.SET_MODE --es mode ok
- *   ... --es mode select_fail
- *   ... --es mode c11
- *   ... --es mode clear
- *   ... --es mode observe_on   / observe_off
+ *       -a com.namedrop.card.SET_MODE --es mode emit_cycle
  */
 public class ModeReceiver extends BroadcastReceiver {
 
@@ -48,20 +44,6 @@ public class ModeReceiver extends BroadcastReceiver {
             return;
         }
         switch (mode.toLowerCase()) {
-            case "ok":
-                Probe.setMode(Probe.Mode.OK);
-                break;
-            case "select_fail":
-                Probe.setMode(Probe.Mode.SELECT_FAIL);
-                break;
-            case "c11":
-                Probe.setMode(Probe.Mode.C11);
-                break;
-            // The boop/SNAP applet. `ok` is its control: it answers the ServerInfo push with a bare 9000.
-            case "snap":
-                Probe.setMode(Probe.Mode.SNAP);
-                break;
-            // Via a foreground service, because a cached process gets frozen.
             case "connect": {
                 // Test the reader-role sender path (the engine's mDNS watch + QUIC client) without a bump.
                 // `--es uuid <peer listener>`.
@@ -119,35 +101,9 @@ public class ModeReceiver extends BroadcastReceiver {
             case "overlay_demo":
                 NameDropService.overlayDemo();
                 break;
-            // Observe-mode arm. This only sets the request; the Activity's 1 s watchdog makes the call, since
-            // it only works while we're the preferred service.
-            case "observe_on":
-                Probe.setObserveWanted(true);
-                Probe.line("OBSERVE ARM = ON (via broadcast)");
-                break;
-            case "observe_off":
-                Probe.setObserveWanted(false);
-                Probe.line("OBSERVE ARM = OFF (via broadcast)");
-                break;
-            // The ECP-emit arms. As with observe mode, this sets the request and the foreground Activity
-            // calls NfcAdapter.
-            //
-            //   --es mode emit_u    tech mask != 0
-            //   --es mode emit_p    tech mask == 0 (refused unless privileged)
-            //   --es mode emit_off  reader mode off, HCE host routing returns
-            //   --es mode emit_u --es frame 6a02890500010001c0ffeebeef696e5c
-            case "emit_u":
-                EcpEmitter.setArm(EcpEmitter.Arm.UNPRIV);
-                break;
-            case "emit_p":
-                EcpEmitter.setArm(EcpEmitter.Arm.PRIV);
-                break;
+            // The emit arm. This sets the request; the foreground Activity (or the service) calls NfcAdapter.
             case "emit_off":
                 EcpEmitter.setArm(EcpEmitter.Arm.OFF);
-                break;
-            // Main + vendor annotation slots in one call. Doesn't work: see EcpEmitter.carriesBothFrames.
-            case "emit_both":
-                EcpEmitter.setArm(EcpEmitter.Arm.BOTH);
                 break;
             // Burst, then silence so the iPhone can raise its own field and poll us. --ei on_ms / --ei off_ms
             // tune it; --ez rotate false pins the payload.
@@ -164,16 +120,6 @@ public class ModeReceiver extends BroadcastReceiver {
             // The hooked timing (on = burst, off = listen-only gap), persisted. --ei on_ms 0 restores the defaults.
             case "hooked_cycle":
                 NameDropControl.setHookedCycle(context, intent.getIntExtra("on_ms", 0), intent.getIntExtra("off_ms", 0));
-                break;
-            // Emit + card together with flags 0x1000. Needs
-            // `adb shell pm grant com.namedrop.card android.permission.WRITE_SECURE_SETTINGS`.
-            // Re-arms every on_ms+off_ms.
-            case "emit_coexist":
-                if (intent.hasExtra("rotate")) {
-                    EcpEmitter.setRotatePayload(intent.getBooleanExtra("rotate", true));
-                }
-                EcpEmitter.setCycle(intent.getIntExtra("on_ms", 0), intent.getIntExtra("off_ms", 0));
-                EcpEmitter.setArm(EcpEmitter.Arm.COEXIST);
                 break;
             default:
                 Probe.line("unknown mode: " + mode);

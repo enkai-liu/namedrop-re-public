@@ -44,7 +44,6 @@ import java.util.ArrayList;
  * NameDrop animation (com.namedrop.ui.NameDropView), which starts on a real SNAP bump.
  *
  * It owns no NFC or engine lifecycle: MainActivity does that and forwards {@link #onEngineEvent}.
- * Long-press the wordmark for the probe console.
  */
 public final class HomeScreen extends FrameLayout {
     public interface Host extends IosBump.Source {
@@ -66,7 +65,6 @@ public final class HomeScreen extends FrameLayout {
         File lastCardFile();
         void toggleNameDrop();
         void cardChanged();
-        void openConsole();
         void pickPhoto();
         /** Open a document picker; the chosen files are queued to SEND on the next bump. */
         void pickFileToSend();
@@ -169,11 +167,6 @@ public final class HomeScreen extends FrameLayout {
         header.setGravity(Gravity.CENTER_VERTICAL);
         TextView mark = text("NameDrop", 22, FG, 650);
         mark.setLetterSpacing(-0.01f);
-        mark.setOnLongClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-            host.openConsole();
-            return true;
-        });
         header.addView(mark, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         col.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(48)));
 

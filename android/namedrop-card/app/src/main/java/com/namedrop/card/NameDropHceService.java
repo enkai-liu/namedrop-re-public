@@ -19,10 +19,6 @@ public class NameDropHceService extends HostApduService {
     private static final byte[] SW_OK = {(byte) 0x90, 0x00};
     private static final byte[] SW_FILE_NOT_FOUND = {0x6A, (byte) 0x82};
 
-    /** "c1.1" plus the shape the real card's 00CA0104 answer had. */
-    private static final byte[] C11 = {0x63, 0x31, 0x2E, 0x31};
-    private static final byte[] C11_0104 = {0x63, 0x31, 0x2E, 0x31, 0x04, 0x6F, 0x00};
-
     @Override
     public void onCreate() {
         super.onCreate();
@@ -578,7 +574,6 @@ public class NameDropHceService extends HostApduService {
 
         boolean isSelect = apdu[0] == 0x00 && apdu[1] == (byte) 0xA4
                 && apdu[2] == 0x04 && apdu[3] == 0x00;
-        // Selecting the NDEF application always succeeds, whatever the Step-2 ladder does to our AID.
         if (isSelect && isNdefAid(apdu)) {
             ndefFile = FILE_NONE;
             if (!answerNdef) {
@@ -589,57 +584,26 @@ public class NameDropHceService extends HostApduService {
         }
 
         // ---- com.apple.boop.SNAP ----
-        // SnapApplet returns null for anything that isn't its business, so the NDEF path below still runs.
-        // Only in mode SNAP.
-        if (Probe.getMode() == Probe.Mode.SNAP) {
-            SnapApplet.Result r = snap.dispatch(apdu);
-            if (r != null) {
-                if (r.boopSelect) {
-                    say("    *** [APPLE-AID] iOS SELECTED com.apple.boop -- PEER FLOW ***");
-                } else if (r.serverInfoPush) {
-                    say("    *** [SNAP] " + r.label + " ***");
-                    say("    [SNAP] peer bonjourListenerUUID = " + snap.getPeerUuid());
-                    lastCardPeerUuid = snap.getPeerUuid();
-                } else {
-                    say("    [SNAP] " + r.label);
-                }
-                return r.response;
+        // SnapApplet returns null for anything that isn't its business.
+        SnapApplet.Result r = snap.dispatch(apdu);
+        if (r != null) {
+            if (r.boopSelect) {
+                say("    *** [APPLE-AID] iOS SELECTED com.apple.boop -- PEER FLOW ***");
+            } else if (r.serverInfoPush) {
+                say("    *** [SNAP] " + r.label + " ***");
+                say("    [SNAP] peer bonjourListenerUUID = " + snap.getPeerUuid());
+                lastCardPeerUuid = snap.getPeerUuid();
+            } else {
+                say("    [SNAP] " + r.label);
             }
+            return r.response;
         }
-
-        boolean isGetData = apdu[0] == 0x00 && apdu[1] == (byte) 0xCA;
-
-        switch (Probe.getMode()) {
-            case SELECT_FAIL:
-                return isSelect ? SW_FILE_NOT_FOUND : SW_OK;
-
-            case C11:
-                if (isGetData && apdu.length >= 4) {
-                    if (apdu[2] == 0x01 && apdu[3] == 0x03) {
-                        return concat(C11, SW_OK);
-                    }
-                    if (apdu[2] == 0x01 && apdu[3] == 0x04) {
-                        return concat(C11_0104, SW_OK);
-                    }
-                }
-                return SW_OK;
-
-            case OK:
-            default:
-                return SW_OK;
-        }
+        return SW_OK;
     }
 
     /** D2760000850101 / ...00 - the NFC Forum Type 4 application. */
     private static boolean isNdefAid(byte[] apdu) {
         String hex = Probe.hex(apdu);
         return hex.contains("D276000085010");
-    }
-
-    private static byte[] concat(byte[] a, byte[] b) {
-        byte[] out = new byte[a.length + b.length];
-        System.arraycopy(a, 0, out, 0, a.length);
-        System.arraycopy(b, 0, out, a.length, b.length);
-        return out;
     }
 }

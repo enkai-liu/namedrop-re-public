@@ -21,17 +21,12 @@ public final class EcpEmitter {
     public static final String EXTRA_ANNOTATION =
             "android.nfc.extra.READER_TECH_A_POLLING_LOOP_ANNOTATION";
 
-    /** The vendor annotation slot. Setting it suppresses the main frame (see carriesBothFrames). */
-    public static final String EXTRA_ANNOTATION_VENDOR =
-            "android.nfc.extra.READER_TECH_A_POLLING_LOOP_ANNOTATION_VENDOR_EXTENSION";
-
     // Public NfcAdapter reader flags, inlined for the same reason as above.
     private static final int FLAG_READER_NFC_A = 0x1;
     private static final int FLAG_READER_NFC_V = 0x8;
     private static final int FLAG_READER_SKIP_NDEF_CHECK = 0x80;
     private static final int FLAG_READER_NO_PLATFORM_SOUNDS = 0x100;
 
-    /** Bare 0x1000 keeps HCE host routing on, but polling stays off (see Arm.COEXIST). */
     private static final int FLAG_POLLING_DISABLE = 0x1000;
 
     /**
@@ -39,32 +34,17 @@ public final class EcpEmitter {
      * 16-byte form: it would air an 18-byte frame with a CRC over the old CRC.
      */
     public static final String FRAME_NAMEDROP = "6a02890500010001c0ffeebeef69";
-    /** For reference only; never feed this to the annotation. */
-    public static final String FRAME_WITH_CRC = "6a02890500010001c0ffeebeef696e5c";
     /** The AirDrop ECP frame (TCI 010000). The all-zero payload is real: the iPhone sends exactly this. */
     public static final String FRAME_AIRDROP = "6a02890500010000000000000000";
-
-    public static final String FRAME_NO_CRC = FRAME_NAMEDROP;
 
     public enum Arm {
         /** Reader mode off entirely. HCE host routing returns. */
         OFF,
-        /** NameDrop frame only, held. */
-        UNPRIV,
-        /** Tech mask zero: refused unless the app is privileged. */
-        PRIV,
-        /** Main + vendor slot in one call. Doesn't work (see carriesBothFrames); kept for reproducibility. */
-        BOTH,
         /**
          * Burst, then silence. A held field stops the iPhone from raising its own, so we emit for
          * cycleOnMs, then drop reader mode (HCE routing returns) for cycleOffMs.
          */
-        CYCLE,
-        /**
-         * Bare flags 0x1000 with WRITE_SECURE_SETTINGS granted over adb. The gate opens but polling stays
-         * disabled, so nothing is emitted. Kept so the negative result is reproducible.
-         */
-        COEXIST
+        CYCLE
     }
 
     private static volatile Arm arm = Arm.OFF;
@@ -115,10 +95,6 @@ public final class EcpEmitter {
             out[i] = (byte) Integer.parseInt(h.substring(i * 2, i * 2 + 2), 16);
         }
         return out;
-    }
-
-    private static byte[] frameBytes() {
-        return hexToBytes(frameHex);
     }
 
     /** The OFF half of CYCLE: drop reader mode so HCE routing returns. The arm stays CYCLE. */
@@ -215,14 +191,9 @@ public final class EcpEmitter {
     }
 
     /**
-     * Setting the vendor slot makes the NFCC drop our frame and air the default ECP1 instead, so only one
-     * frame can be emitted at a time. CYCLE alternates the main slot; BOTH is kept only as a negative.
+     * CYCLE alternates NameDrop and AirDrop bursts. Only one frame can be emitted at a time: setting the
+     * vendor annotation slot as well makes the NFCC drop ours and air its default frame.
      */
-    private static boolean carriesBothFrames(Arm a) {
-        return a == Arm.BOTH;
-    }
-
-    /** CYCLE alternates the single usable slot: NameDrop on one burst, AirDrop on the next. */
     private static volatile boolean cycleSendAirdrop = false;
 
     /**
@@ -347,15 +318,6 @@ public final class EcpEmitter {
             case CYCLE:
                 return FLAG_READER_NFC_A | (altTech ? FLAG_READER_NFC_V : 0)
                         | FLAG_POLLING_DISABLE | common;
-            case UNPRIV:
-            case BOTH:
-                return FLAG_READER_NFC_A | FLAG_POLLING_DISABLE | common;
-            case COEXIST:
-                // Exactly 4096: see Arm.COEXIST.
-                return FLAG_POLLING_DISABLE;
-            case PRIV:
-                // Bare, so a refusal can only come from the tech-mask branch.
-                return FLAG_POLLING_DISABLE;
             default:
                 return 0;
         }
@@ -379,22 +341,11 @@ public final class EcpEmitter {
             return;
         }
 
-        // CYCLE alternates the one usable slot (see carriesBothFrames): NameDrop, then AirDrop.
-        String hex;
-        if (arm == Arm.CYCLE || arm == Arm.COEXIST) {
-            hex = cycleSendAirdrop ? frameAirdropHex : nextNamedropHex();
-        } else {
-            hex = frameHex;
-        }
+        String hex = cycleSendAirdrop ? frameAirdropHex : nextNamedropHex();
         byte[] frame = hexToBytes(hex);
         int flags = flagsFor(arm);
         Bundle extras = new Bundle();
         extras.putByteArray(EXTRA_ANNOTATION, frame);
-        String second = "";
-        if (carriesBothFrames(arm)) {
-            extras.putByteArray(EXTRA_ANNOTATION_VENDOR, hexToBytes(frameAirdropHex));
-            second = " +vendor=" + frameAirdropHex + "  << KNOWN TO SUPPRESS THE MAIN SLOT";
-        }
 
         // enableReaderMode doesn't report server-side refusals; check logcat's NfcService lines.
         // CYCLE re-applies about once a second, so log only every tenth pass.
@@ -407,7 +358,7 @@ public final class EcpEmitter {
             Probe.line("EMIT enableReaderMode arm=" + arm
                     + " flags=0x" + Integer.toHexString(flags)
                     + " (" + flags + ")"
-                    + " annotation=" + hex + second
+                    + " annotation=" + hex
                     + " len=" + frame.length
                     + "  [" + why + ", " + slot.name() + "]"
                     + "   << returned without throwing; score from NfcService logcat, not this");

@@ -23,7 +23,6 @@ final class TakeConfig {
 
     static void save(Context c) {
         prefs(c).edit()
-                .putString("probe_mode", Probe.getMode().name())
                 .putString("emit_arm", EcpEmitter.getArm().name())
                 .putInt("cycle_on_ms", EcpEmitter.getCycleOnMs())
                 .putInt("cycle_off_ms", EcpEmitter.getCycleOffMs())
@@ -56,7 +55,6 @@ final class TakeConfig {
             return;
         }
         try {
-            Probe.setMode(Probe.Mode.valueOf(p.getString("probe_mode", Probe.getMode().name())));
             EcpEmitter.setFrameHex(p.getString("frame", EcpEmitter.getFrameHex()));
             EcpEmitter.setRotatePayload(p.getBoolean("rotate_payload", EcpEmitter.isRotatePayload()));
             EcpEmitter.setCycle(p.getInt("cycle_on_ms", 0), p.getInt("cycle_off_ms", 0));
@@ -68,8 +66,7 @@ final class TakeConfig {
             p.edit().clear().apply();
             return;
         }
-        Probe.line("CONFIG RESTORED after process start: mode=" + Probe.getMode()
-                + " arm=" + EcpEmitter.getArm()
+        Probe.line("CONFIG RESTORED after process start: arm=" + EcpEmitter.getArm()
                 + " cycle=" + EcpEmitter.getCycleOnMs() + "/" + EcpEmitter.getCycleOffMs()
                 + " answer_ndef=" + NameDropHceService.isAnswerNdef()
                 + " ndef_rotate=" + NameDropHceService.isRotateNdef());
@@ -78,7 +75,6 @@ final class TakeConfig {
     /** Back to fresh-install defaults, and forget the saved config. */
     static void reset(Context c) {
         prefs(c).edit().clear().commit();
-        Probe.setMode(Probe.Mode.SNAP);
         EcpEmitter.setArm(EcpEmitter.Arm.OFF);
         EcpEmitter.setRotatePayload(true);
         NameDropHceService.setAnswerNdef(true);

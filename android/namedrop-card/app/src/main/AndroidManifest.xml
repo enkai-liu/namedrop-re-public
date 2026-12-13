@@ -7,11 +7,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
-    <!-- The COEXIST emit arm (setReaderMode flags 0x1000: emit and stay a card). NfcService
-         admits a tech-mask-0 reader mode for any caller holding this. It is a DEVELOPMENT
-         permission, granted over adb, no root:
-           adb shell pm grant com.namedrop.card android.permission.WRITE_SECURE_SETTINGS
-         Must be re-granted after an uninstall. -->
+    <!-- Lets NfcService accept our reader mode from the background (ReaderSlot.BinderSlot). A
+         development permission, granted over adb (no root), again after an uninstall:
+           adb shell pm grant com.namedrop.card android.permission.WRITE_SECURE_SETTINGS -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
         xmlns:tools="http://schemas.android.com/tools"
         tools:ignore="ProtectedPermissions" />

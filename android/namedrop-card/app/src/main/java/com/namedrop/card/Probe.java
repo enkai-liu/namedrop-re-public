@@ -14,19 +14,6 @@ public final class Probe {
 
     public static final String TAG = "NDHCE";
 
-    /** How the card answers. Ladder these; see the Step 2 plan in the handoff. */
-    public enum Mode {
-        /** Answer everything 9000. Does iOS proceed from SELECT-AID to GET DATA? */
-        OK,
-        /** SELECT-AID gets 6A82 (file not found). Does it retry, give up, change UI? */
-        SELECT_FAIL,
-        /** GET DATA gets the "c1.1" shaped blob a real card returned. */
-        C11,
-        /** Run the real com.apple.boop.SNAP applet. OK stays available as the control (a bare 9000). */
-        SNAP
-    }
-
-    private static volatile Mode mode = Mode.SNAP;
     private static final List<String> LINES = new ArrayList<>();
     private static long t0 = 0;
     private static int apduCount = 0;
@@ -34,50 +21,11 @@ public final class Probe {
     private static int pollFrames = 0;
     private static int ecpFrames = 0;
     private static int autoTransactFrames = 0;
-    private static long lastApduMs = -1;
-
-    /**
-     * The observe-mode arm, and the last read-back of what the adapter reports. Kept here so it
-     * survives onResume and shows up in every HEARTBEAT line. Requested and actual are separate:
-     * setObserveModeEnabled() fails when we aren't the preferred service.
-     */
-    private static volatile boolean observeWanted = false;
-    private static volatile Boolean observeActual = null;
 
     private Probe() {}
 
-    public static boolean isObserveWanted() {
-        return observeWanted;
-    }
-
-    public static void setObserveWanted(boolean want) {
-        observeWanted = want;
-    }
-
-    public static void setObserveActual(Boolean actual) {
-        observeActual = actual;
-    }
-
-    public static synchronized Mode getMode() {
-        return mode;
-    }
-
-    public static synchronized void setMode(Mode m) {
-        mode = m;
-        line("MODE = " + m);
-    }
-
     public static synchronized int nextApduIndex() {
-        lastApduMs = elapsedMs();
         return ++apduCount;
-    }
-
-    /**
-     * How long since the card last answered anything, or -1 if never. The observe-mode watchdog uses
-     * it to avoid muting the card mid-transaction.
-     */
-    public static synchronized long msSinceLastApdu() {
-        return lastApduMs < 0 ? -1 : elapsedMs() - lastApduMs;
     }
 
     /** Running totals for the polling loop, so a take with no transaction shows whether we were polled at all. */
@@ -88,9 +36,7 @@ public final class Probe {
     }
 
     public static synchronized String pollSummary() {
-        return "observe=req:" + (observeWanted ? "ON" : "OFF")
-                + " act:" + (observeActual == null ? "?" : (observeActual ? "ON" : "OFF"))
-                + "  poll=" + pollFrames + " ecp=" + ecpFrames
+        return "poll=" + pollFrames + " ecp=" + ecpFrames
                 + " autoTransact=" + autoTransactFrames;
     }
 
@@ -121,14 +67,13 @@ public final class Probe {
         return new ArrayList<>(LINES);
     }
 
-    /** Reset the counters between takes. Leaves observeWanted alone, so the arm doesn't change silently. */
+    /** Reset the log and counters. */
     public static synchronized void clear() {
         LINES.clear();
         apduCount = 0;
         pollFrames = 0;
         ecpFrames = 0;
         autoTransactFrames = 0;
-        lastApduMs = -1;
         t0 = 0;
     }
 

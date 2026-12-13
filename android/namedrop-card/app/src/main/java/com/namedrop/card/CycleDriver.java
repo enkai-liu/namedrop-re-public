@@ -8,7 +8,6 @@ import android.os.Looper;
  *
  * CYCLE: emit for cycleOnMs, then an OFF step for cycleOffMs. Hooked, the OFF step is a listen-only
  * gap (or a re-arm with the next frame); unhooked, reader mode drops and the card answers.
- * COEXIST: flags 0x1000 re-armed every period.
  *
  * Reader mode is one global slot in NfcService, so only one driver may own it at a time.
  */
@@ -53,22 +52,6 @@ final class CycleDriver {
     boolean stale() {
         return EcpEmitter.getArm() != lastAppliedArm || !EcpEmitter.getFrameHex().equals(lastAppliedFrame);
     }
-
-    private final Runnable coexistTick = new Runnable() {
-        @Override
-        public void run() {
-            if (EcpEmitter.getArm() != EcpEmitter.Arm.COEXIST) return;
-            int period = EcpEmitter.getCycleOnMs() + EcpEmitter.getCycleOffMs();
-            if (NameDropHceService.isInSession()) {
-                Probe.line("EMIT coexist re-arm DEFERRED - ISO-DEP session in flight");
-                handler.postDelayed(this, EcpEmitter.getCycleOffMs());
-                return;
-            }
-            EcpEmitter.cycleFlipFrame();
-            EcpEmitter.apply(slot, "cycle-coexist");
-            handler.postDelayed(this, period);
-        }
-    };
 
     private final Runnable cycleTick = new Runnable() {
         @Override
@@ -154,7 +137,6 @@ final class CycleDriver {
         // Always tear the cycle down before re-applying, or an arm change leaves an orphaned
         // runnable toggling reader mode underneath the new arm.
         handler.removeCallbacks(cycleTick);
-        handler.removeCallbacks(coexistTick);
         running = true;
         lastAppliedArm = EcpEmitter.getArm();
         lastAppliedFrame = EcpEmitter.getFrameHex();
@@ -173,15 +155,6 @@ final class CycleDriver {
             Probe.line("EMIT cycle STARTED (" + slot.name() + ") on=" + EcpEmitter.getCycleOnMs()
                     + "ms off=" + EcpEmitter.getCycleOffMs() + "ms"
                     + "   (OFF window = we are a card and the phone can poll us)");
-        }
-        if (lastAppliedArm == EcpEmitter.Arm.COEXIST) {
-            int period = EcpEmitter.getCycleOnMs() + EcpEmitter.getCycleOffMs();
-            handler.postDelayed(coexistTick, period);
-            Probe.line("EMIT coexist STARTED flags=0x1000 re-arm every " + period + "ms");
-        }
-        if (lastAppliedArm != EcpEmitter.Arm.OFF && Probe.isObserveWanted()) {
-            Probe.line("EMIT ⚠ observe mode is ARMED ON while emitting - "
-                    + "these have never been run together; treat the take as exploratory");
         }
     }
 
@@ -209,7 +182,6 @@ final class CycleDriver {
     /** Stop cycling; with clear, also drop reader mode. */
     void stop(boolean clear) {
         handler.removeCallbacks(cycleTick);
-        handler.removeCallbacks(coexistTick);
         running = false;
         cyclePhaseOn = false;
         gateHold = false;
