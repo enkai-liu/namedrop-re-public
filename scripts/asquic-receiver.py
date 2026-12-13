@@ -59,9 +59,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RECEIVED_DIR = os.path.join(REPO, "received")
 
 # The contact card we hand back in /Exchange, loaded from --vcard at startup. The shipped
-# default (samples/contact.vcf) is the "Genuine Apple" test card -- it is what proves the
-# exchange completed, and it is obviously a joke on the receiving phone. Point --vcard at
-# your own .vcf to send a real card.
+# default (samples/contact.vcf) is a plain sample card; seeing it arrive on the phone is what
+# proves the exchange completed. Point --vcard at your own .vcf to send a different card.
 OUR_VCARD = None
 OUR_FULL_NAME = "namedrop-re"
 OUR_EMAIL = "namedrop-re@example.invalid"

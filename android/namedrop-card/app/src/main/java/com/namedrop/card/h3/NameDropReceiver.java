@@ -65,15 +65,14 @@ public final class NameDropReceiver {
     /** For the loopback harness: false restores the old fixed-delay close. */
     static volatile boolean closeOnAck = true;
     static final byte[] DEFAULT_VCARD = ("BEGIN:VCARD\r\nVERSION:3.0\r\n"
-            + "N:Apple;Genuine;;;\r\nFN:Genuine Apple\r\nORG:Definitely Apple Inc.\r\n"
-            + "TITLE:100% Real Not a Proxmark\r\n"
-            + "EMAIL;type=INTERNET;type=pref:genuine@apple.example\r\n"
+            + "N:Liu;Enkai;;;\r\nFN:Enkai Liu\r\n"
+            + "EMAIL;type=INTERNET;type=pref:hi@enkai.me\r\n"
             + "END:VCARD\r\n").getBytes(StandardCharsets.UTF_8);
 
     // What /Exchange answers with. The engine replaces these with the user's card (ContactCard).
     static volatile byte[] ourVcard = DEFAULT_VCARD;
-    static volatile String ourName = "Genuine Apple";
-    static volatile String ourEmail = "genuine@apple.example";
+    static volatile String ourName = "Enkai Liu";
+    static volatile String ourEmail = "hi@enkai.me";
 
     static volatile String ourPhone = "";
 

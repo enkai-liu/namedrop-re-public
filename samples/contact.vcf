@@ -1,8 +1,6 @@
 BEGIN:VCARD
 VERSION:3.0
-N:Apple;Genuine;;;
-FN:Genuine Apple
-ORG:Definitely Apple Inc.
-TITLE:100% Real Not a Proxmark
-EMAIL;type=INTERNET;type=pref:genuine@apple.example
+N:Liu;Enkai;;;
+FN:Enkai Liu
+EMAIL;type=INTERNET;type=pref:hi@enkai.me
 END:VCARD
