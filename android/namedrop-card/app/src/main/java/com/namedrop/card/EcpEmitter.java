@@ -53,10 +53,6 @@ public final class EcpEmitter {
     private static volatile int cycleOffMs = 300;
     private static volatile long cycleApplies = 0;
 
-    public static long getCycleApplies() {
-        return cycleApplies;
-    }
-
     private EcpEmitter() {
     }
 
@@ -194,20 +190,12 @@ public final class EcpEmitter {
     private static volatile int namedropPerAirdrop = 1;
     private static int namedropRun = 0;
 
-    /** No AirDrop bursts at all (the NameDrop engage). */
-    public static final int NAMEDROP_ONLY = Integer.MAX_VALUE;
-
     public static void setNamedropPerAirdrop(int n) {
         namedropPerAirdrop = Math.max(1, n);
-        // Restart the pattern so a leftover AirDrop phase can't slip into a NameDrop-only run.
+        // Restart the pattern from a NameDrop burst.
         cycleSendAirdrop = false;
         namedropRun = 0;
-        Probe.line("EMIT namedropPerAirdrop -> "
-                + (namedropPerAirdrop == NAMEDROP_ONLY ? "NameDrop frames ONLY" : String.valueOf(namedropPerAirdrop)));
-    }
-
-    public static int getNamedropPerAirdrop() {
-        return namedropPerAirdrop;
+        Probe.line("EMIT namedropPerAirdrop -> " + namedropPerAirdrop);
     }
 
     /**
@@ -245,10 +233,6 @@ public final class EcpEmitter {
         } else if (++namedropRun >= namedropPerAirdrop) {
             cycleSendAirdrop = true;
         }
-    }
-
-    public static boolean cycleIsAirdropPhase() {
-        return cycleSendAirdrop;
     }
 
     private static int flagsFor(Arm a) {

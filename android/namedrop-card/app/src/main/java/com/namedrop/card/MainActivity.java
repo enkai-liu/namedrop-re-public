@@ -352,10 +352,6 @@ public class MainActivity extends Activity {
         }
 
         long now = Probe.elapsedMs();
-        // Probe.clear() resets the clock, which would keep the heartbeat shut for a long-running process.
-        if (now < lastHeartbeat) {
-            lastHeartbeat = 0;
-        }
         // A periodic line, so "no APDUs" can be told apart from "app died".
         if (now - lastHeartbeat >= 10_000) {
             lastHeartbeat = now;

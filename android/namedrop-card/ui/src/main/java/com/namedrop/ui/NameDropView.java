@@ -30,8 +30,6 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
      * when that glow reaches the top, never earlier.
      */
     public static final float CHARGE_S = 1.80f;
-    /** Kept for API compatibility: the pop always waits for the full charge. */
-    public static final float MIN_CHARGE_S = CHARGE_S;
 
     /** The charge this view actually runs; {@link #CHARGE_S} unless {@link #setChargeSeconds} changed it. */
     private float chargeS = CHARGE_S;

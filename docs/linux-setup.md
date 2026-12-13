@@ -1,15 +1,9 @@
 # Linux setup (Proxmark3 or unrooted phone)
 
-The main setup is a rooted Pixel 9, which does everything on its own: see the
-[main README](../README.md). This page covers the alternative for when you can't root a Pixel.
-
-Here the NFC bump is answered by a **Proxmark3** (Iceman fork) or an **unrooted Android phone**
-(tested on a Pixel 9), and the contact exchange runs over AWDL on a **Linux machine** (I use
-Ubuntu 24.04) with an **AR9271 USB Wi-Fi adapter**. The card only handles the bump.
-
-The AR9271 works but is slow; [hardware.md](hardware.md#wi-fi-monitor-mode-and-frame-injection)
-lists a faster MT7612U option that I haven't verified yet. All commands below run from the repo
-root.
+For when you can't root a Pixel. A **Proxmark3** (Iceman fork) or an **unrooted Android phone**
+answers the NFC bump, and the exchange runs over AWDL on a **Linux machine** (tested on Ubuntu
+24.04) with an **AR9271 USB Wi-Fi adapter**; see [hardware.md](hardware.md). Run everything from
+the repo root.
 
 ## Setup
 
@@ -73,14 +67,10 @@ engine, the app's ECP payload tells the iPhone to be the reader, since the phone
 ./scripts/mint-snapkey-cert.sh
 ```
 
-This writes a self-signed certificate and key to `scratchpad/asquic-keys/`. iOS only checks
-that the certificate's public key is the one sent over NFC, so subject and issuer are left
-empty, as on a real iPhone. The script fails if the key doesn't match the identity.
+This writes a self-signed certificate and key, made from your identity's key, to
+`scratchpad/asquic-keys/`.
 
 ### 4. Start AWDL and the receivers
-
-Optional, no hardware needed: `.venv/bin/python scripts/test-receiver.py` checks the QUIC receiver
-on loopback.
 
 In three terminals:
 

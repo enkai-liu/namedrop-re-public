@@ -51,11 +51,6 @@ public final class AvatarView extends View {
         invalidate();
     }
 
-    public void setPhoto(Bitmap b) {
-        photo = b;
-        invalidate();
-    }
-
     @Override
     protected void onDraw(Canvas c) {
         float w = getWidth(), h = getHeight(), r = Math.min(w, h) / 2f, cx = w / 2f, cy = h / 2f;

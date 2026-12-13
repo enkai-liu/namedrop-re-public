@@ -41,12 +41,9 @@ so both are `89`. Changing config to `19` made no difference on hardware.
 - **Proxmark3** (`firmware/hf_namedrop.c`): waits for the iPhone's NameDrop frame, then sends
   NameDrop frames carrying the iPhone's own payload, then AirDrop frames, then drops its field
   so the iPhone can select it as a card.
-- **Android** (`EcpEmitter`): alternates NameDrop and AirDrop frames, 500 ms on and 2 s off.
-  The NameDrop payload is `c0 ff` plus 4 random bytes, new each burst, because iOS
-  ignores a repeated frame.
+- **Android** (`EcpEmitter`): bursts of NameDrop and AirDrop frames, 3:1. The NameDrop payload is a
+  2-byte prefix plus 4 random bytes, new each burst because iOS ignores a repeated frame. The
+  iPhone compares payloads to pick roles: the higher one makes the iPhone the reader.
 
 **CRC:** the Proxmark3 appends CRC_A itself (`AddCrc14A`). On Android the NFC controller
 appends it, so `EcpEmitter` passes the 14-byte frame without it.
-
-A PN532 can send these frames too, and the iPhone shows the warp animation, but it can never be
-selected as a card, so the bump stops there. See [hardware.md](hardware.md).

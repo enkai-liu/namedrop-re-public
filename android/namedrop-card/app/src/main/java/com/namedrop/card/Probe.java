@@ -2,22 +2,15 @@ package com.namedrop.card;
 
 import android.util.Log;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 
-/**
- * Process-wide state shared by the HCE service, the UI and the adb mode receiver. Static, because
- * the NFC stack starts the service, so there's nowhere else to keep it.
- */
+/** The app's log: logcat tag NDHCE plus the rolling log file, timestamped from the first line. */
 public final class Probe {
 
     public static final String TAG = "NDHCE";
 
-    private static final List<String> LINES = new ArrayList<>();
     private static long t0 = 0;
     private static int apduCount = 0;
-
 
     private Probe() {}
 
@@ -37,26 +30,11 @@ public final class Probe {
         return now - t0;
     }
 
-    /** Log to logcat (the record of truth) and to the on-screen ring buffer. */
+    /** Log to logcat and to the rolling log file (DiskLog). */
     public static synchronized void line(String s) {
         String stamped = String.format(Locale.US, "[%7d] %s", elapsedMs(), s);
         Log.i(TAG, stamped);
-        LINES.add(stamped);
         DiskLog.append(stamped);
-        while (LINES.size() > 400) {
-            LINES.remove(0);
-        }
-    }
-
-    public static synchronized List<String> snapshot() {
-        return new ArrayList<>(LINES);
-    }
-
-    /** Reset the log and counters. */
-    public static synchronized void clear() {
-        LINES.clear();
-        apduCount = 0;
-        t0 = 0;
     }
 
     public static String hex(byte[] b) {

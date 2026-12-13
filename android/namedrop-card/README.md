@@ -1,13 +1,8 @@
 # `namedrop-card` — NameDrop on an Android phone
 
-This app makes a Pixel do NameDrop with an iPhone. On a rooted Pixel it does everything: the NFC
-bump, the AWDL link, the QUIC/HTTP-3 exchange, in both directions, behind one button. On an
-unrooted phone it is only the NFC card, and the exchange runs on Linux.
-
-- **Quick start and use (rooted Pixel):** the [main README](../../README.md#quick-start).
-- **Unrooted phone + Linux:** [docs/linux-setup.md](../../docs/linux-setup.md).
-
-This page has the full rooted setup, logs, troubleshooting, and how the app works.
+The Pixel app. Rooted, it does everything: the NFC bump, the AWDL link and the QUIC/HTTP-3
+exchange. Unrooted, it's only the NFC card for the [Linux setup](../../docs/linux-setup.md). Using
+it is covered in the [main README](../../README.md#using-it).
 
 ```
 iPhone ──NFC bump──▶ Pixel: this app's HCE card / reader     SNAP: key 1 + listener UUID
@@ -20,22 +15,10 @@ Read the rooting warning at the top of the [main README](../../README.md) first.
 
 ### 1. Build and install
 
-From the repo root:
-
-```bash
-python3 -m pip install cryptography
-python3 scripts/build-snap-serverinfo.py --header ""   # your SNAP identity -> SnapBlobs.java
-./scripts/mint-snapkey-cert.sh                         # your _asquic TLS cert, from that identity
-./android/namedrop-card/flupke-patch/build.sh          # patched HTTP/3 library
-./android/namedrop-card/kwik-patch/build.sh            # patched QUIC library
-cd android/namedrop-card && ./gradlew assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
-
-The identity's private key is saved to `scratchpad/snap-identity.json` (gitignored, mode 0600),
-and the build copies the TLS keypair (`scratchpad/asquic-keys/`) into the APK, stopping with a
-clear message if it is missing. Your identity, keys and the generated `SnapBlobs.java` are all
-gitignored. If you regenerate the identity (`--regenerate`), re-run the two identity commands and
-rebuild together: the NFC half and the TLS half must match.
+Run the [Quick start](../../README.md#quick-start) commands. They create your identity (private key
+in `scratchpad/snap-identity.json`, mode 0600) and TLS cert, build the two patched libraries, and
+install the app. All of it is gitignored. If you regenerate the identity (`--regenerate`), re-run
+both identity commands and rebuild: the NFC half and the TLS half must match.
 
 ### 2. Grant root
 
@@ -81,7 +64,6 @@ iPhone reads us:   [SNAP] iOS pushed its ServerInfo … ANNOUNCING <uuid> … iO
 we read iPhone:    READER outcome REDIRECTED … READER outcome RESUMED
                    SEND found <uuid>._asquic._udp … /Hello -> 200 … /Ask -> 200 … /Exchange -> 200
                    NAMEDROP RECEIVED <name>
-guard at work:     HOOK_GUARD {"ev":"drop",…,"card_ms":11}
 ```
 
 To see the iPhone's side, cable it to a Mac and run `sudo ./scripts/iphone-log-collect.sh 2` after
@@ -142,10 +124,9 @@ locked, since leaving it set would turn off card emulation, Wallet included. The
 live in a separate service (`NdefTagService`), off by default, so a background tag read never opens
 an app chooser.
 
-**The animation over other apps (`BumpOverlay`).** The home screen's glow and contact poster in an
-overlay window that exists only during a bump. The glow starts live over the screen, and a
-screenshot taken by the root engine fades in shortly after. The state machine (`ui/IosBump`) is
-shared with the home screen.
+**The animation (`ui/`, `BumpOverlay`).** The [`ui/`](ui/README.md) module draws the NameDrop
+animation, sound and haptics. Over other apps it plays in an overlay window that exists only during
+a bump, over a screenshot the root engine takes.
 
 **QUIC/HTTP-3 on Android.** Kwik 0.12.1 + Agent15 4.0 + Flupke 0.9.4, with:
 - the EC key and cert loaded through a PKCS12 `KeyStore` (Agent15's PEM path is RSA-only);
@@ -161,8 +142,3 @@ shared with the home screen.
 ./scripts/test-snap-reader.sh   # SnapReader vs our own SnapApplet, byte-identical to a real iPhone reader
 ./scripts/test-sender.sh        # an iPhone's captured _asquic announcement; sender <-> receiver over a link-local
 ```
-
-## The iOS look
-
-[`ui/`](ui/README.md) is a dependency-free Java module that draws the NameDrop animation, sound
-and haptics. The home screen and the overlay use it.

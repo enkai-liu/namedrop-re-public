@@ -17,27 +17,11 @@ Activity or an overlay window, and call:
 | `onFailed(String message)` | timeout, link loss, cancel |
 | `dismiss()` | done; wait for `Listener.onDismissed()` before removing the view |
 
-Main thread only. `backdrop` is a still of the current screen; the view never captures the screen itself.
-Taps come back through `NameDropUi.Listener`; the UI changes nothing on a tap by itself.
+Main thread only, never from inside `processCommandApdu()`. `backdrop` is a still of the current
+screen; the view never captures the screen itself. Taps come back through `NameDropUi.Listener`.
 
-Minimal wiring:
-
-```java
-NameDropView overlay = new NameDropView(context);
-rootLayout.addView(overlay, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)); // topmost child
-NameDropUi ui = overlay;
-ui.setListener(new NameDropUi.Listener() { /* onShare, onReceiveOnly, onCancel, onDone, onDismissed */ });
-
-ui.onBumpStarted(screenshotBitmap, new ContactCard("My Name", "+1 ...", myPhotoOrNull));
-ui.onHandshakeComplete();
-ui.onCardReceived(new ContactCard(fullName, phone, photoOrNull));
-ui.dismiss();
-```
-
-The host supplies the screenshot (the view never captures the screen) and calls in on the main
-thread, never from inside `processCommandApdu()`. Sound follows the notification volume; haptics play
-even when the host isn't in the foreground. `overlay.feedback().soundEnabled / hapticsEnabled` turn
-them off.
+Sound follows the notification volume; `overlay.feedback().soundEnabled / hapticsEnabled` turn
+sound and haptics off.
 
 ## Tuning
 
