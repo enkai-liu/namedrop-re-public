@@ -28,7 +28,6 @@ final class CycleDriver {
     private boolean gateHold;
     private boolean running;
     private EcpEmitter.Arm lastAppliedArm = EcpEmitter.Arm.OFF;
-    private String lastAppliedFrame = EcpEmitter.getFrameHex();
 
     CycleDriver(ReaderSlot slot, Hooks hooks) {
         this.slot = slot;
@@ -48,9 +47,9 @@ final class CycleDriver {
         return gateHold;
     }
 
-    /** The arm or frame changed since the last apply (a mode broadcast); call from a periodic tick. */
+    /** The arm changed since the last apply (a mode broadcast); call from a periodic tick. */
     boolean stale() {
-        return EcpEmitter.getArm() != lastAppliedArm || !EcpEmitter.getFrameHex().equals(lastAppliedFrame);
+        return EcpEmitter.getArm() != lastAppliedArm;
     }
 
     private final Runnable cycleTick = new Runnable() {
@@ -139,7 +138,6 @@ final class CycleDriver {
         handler.removeCallbacks(cycleTick);
         running = true;
         lastAppliedArm = EcpEmitter.getArm();
-        lastAppliedFrame = EcpEmitter.getFrameHex();
         if (lastAppliedArm != EcpEmitter.Arm.OFF && !hooks.mayEmit()) {
             // Screen off or locked: start parked; the tick resumes it.
             gateHold = false;

@@ -1,10 +1,7 @@
 package com.namedrop.card;
 
 import android.nfc.cardemulation.HostApduService;
-import android.nfc.cardemulation.PollingFrame;
 import android.os.Bundle;
-
-import java.util.List;
 
 /**
  * The card half of the bump. A NameDrop bump is an ISO-DEP card transaction: after the ECP frames,
@@ -29,110 +26,6 @@ public class NameDropHceService extends HostApduService {
         applyNdefPolicy("onCreate");
     }
 
-    /**
-     * Polling frames seen while in observe mode. processCommandApdu() only runs after SELECT, so this
-     * is what tells "polled but no transaction" apart from "never polled". Frames are delivered only
-     * for the filters registered in apduservice.xml and MainActivity.registerPollingFilters().
-     * "!AT" marks a frame that triggered auto-transact. Identical consecutive batches collapse into a
-     * count; any change prints at once.
-     */
-    @Override
-    public void processPollingFrames(List<PollingFrame> frames) {
-        if (frames == null || frames.isEmpty()) {
-            return;
-        }
-
-        StringBuilder sig = new StringBuilder();
-        int ecp = 0;
-        int autoTransact = 0;
-        int gain = -1;
-        long stamp = 0;
-
-        for (PollingFrame f : frames) {
-            byte[] data = f.getData();
-            String hex = Probe.hex(data);
-            if (hex.startsWith("6A02")) {
-                ecp++;
-            }
-            boolean at = f.getTriggeredAutoTransact();
-            if (at) {
-                autoTransact++;
-            }
-            if (sig.length() > 0) {
-                sig.append(' ');
-            }
-            sig.append(typeName(f.getType()));
-            if (data != null && data.length > 0) {
-                sig.append(':').append(hex);
-            }
-            if (at) {
-                sig.append("!AT");
-            }
-            gain = f.getVendorSpecificGain();
-            stamp = f.getTimestamp();
-        }
-
-        Probe.countPollingFrames(frames.size(), ecp, autoTransact);
-        emitPolling(sig.toString(), frames.size(), gain, stamp);
-    }
-
-    private static final Object POLL_LOCK = new Object();
-    private static String lastPollSig = null;
-    private static int pollRepeats = 0;
-    private static long lastPollEmitMs = 0;
-
-    /** Print a changed batch at once; collapse an unchanged one to a count. */
-    private static void emitPolling(String sig, int n, int gain, long stamp) {
-        synchronized (POLL_LOCK) {
-            long now = Probe.elapsedMs();
-            if (sig.equals(lastPollSig)) {
-                pollRepeats++;
-                if (now - lastPollEmitMs >= 5000) {
-                    flushPollingLocked();
-                    lastPollEmitMs = now;
-                }
-                return;
-            }
-            flushPollingLocked();
-            Probe.line("POLL n=" + n + " gain=" + gain + " t=" + stamp + "  " + sig);
-            lastPollSig = sig;
-            lastPollEmitMs = now;
-        }
-    }
-
-    private static void flushPollingLocked() {
-        if (lastPollSig != null && pollRepeats > 0) {
-            Probe.line("POLL   ... x" + pollRepeats + " more identical");
-            pollRepeats = 0;
-        }
-    }
-
-    /** Flush before anything else prints, so the log reads in true order. */
-    private static void flushPolling() {
-        synchronized (POLL_LOCK) {
-            flushPollingLocked();
-        }
-    }
-
-    private static String typeName(int type) {
-        switch (type) {
-            case PollingFrame.POLLING_LOOP_TYPE_A:
-                return "A";
-            case PollingFrame.POLLING_LOOP_TYPE_B:
-                return "B";
-            case PollingFrame.POLLING_LOOP_TYPE_F:
-                return "F";
-            case PollingFrame.POLLING_LOOP_TYPE_ON:
-                return "ON";
-            case PollingFrame.POLLING_LOOP_TYPE_OFF:
-                return "OFF";
-            case PollingFrame.POLLING_LOOP_TYPE_UNKNOWN:
-                return "U";
-            default:
-                return "?" + type;
-        }
-    }
-
     private static String lastApduHex = null;
     private static int apduRepeats = 0;
     private static boolean quiet = false;
@@ -152,14 +45,12 @@ public class NameDropHceService extends HostApduService {
     public byte[] processCommandApdu(byte[] apdu, Bundle extras) {
         // A read is in flight: keep the served record fixed until onDeactivated.
         if (!inSession) {
-            NameDropControl.sendHold(SESSION_HOLD_MS);   // root emitter: no re-arm mid-ISO-DEP
             activationAt = android.os.SystemClock.uptimeMillis();
             activations++;
             // Tell the UI now rather than at its next 150 ms poll.
             postActivation();
         }
         inSession = true;
-        flushPolling();
         String hex = Probe.hex(apdu);
         // respond() logs what it decoded, so silence it on a repeat too.
         boolean repeat = hex.equals(lastApduHex);
@@ -195,17 +86,14 @@ public class NameDropHceService extends HostApduService {
 
     @Override
     public void onDeactivated(int reason) {
-        flushPolling();
         flushApdu();
         lastApduHex = null;
         ndefFile = FILE_NONE;
         // 0 = DEACTIVATION_LINK_LOSS, 1 = DEACTIVATION_DESELECTED
-        Probe.line("DEACTIVATED reason=" + reason + "  " + Probe.pollSummary());
+        Probe.line("DEACTIVATED reason=" + reason);
         // The session is over: the only safe moment to change the served record (see NDEF_URI_PREFIX).
         inSession = false;
         snapActivation = false;
-        long resumeLeft = resumeHoldUntil - System.currentTimeMillis();
-        NameDropControl.sendHold(Math.max(0, resumeLeft));   // keep a 6A88's resume hold, else release
         // Per-activation SNAP state ends here. The resume in activation 2 still needs the capabilities blob,
         // so SnapApplet falls back to SnapBlobs.CAPS when its copy is gone.
         snap.reset();
@@ -268,14 +156,10 @@ public class NameDropHceService extends HostApduService {
     private static final String NDEF_URI_PREFIX = "example.com/";
     private static final int NDEF_NONCE_CHARS = 8;
 
-    /** The nonce the control arm pins to: identical content on every activation. */
-    private static final String NDEF_FIXED_NONCE = "00000000";
-
-    private static volatile boolean rotateNdef = true;
     private static final java.util.Random NDEF_RNG = new java.util.Random();
 
-    private static volatile byte[] ndefFileBytes = buildNdefFile(NDEF_FIXED_NONCE);
-    private static volatile String ndefUri = NDEF_URI_PREFIX + NDEF_FIXED_NONCE;
+    private static volatile byte[] ndefFileBytes = buildNdefFile("00000000");
+    private static volatile String ndefUri = NDEF_URI_PREFIX + "00000000";
 
     /**
      * Whether a reader is mid-transaction. A mode broadcast can arrive at any time, so the NDEF file
@@ -392,8 +276,6 @@ public class NameDropHceService extends HostApduService {
     }
 
     static final long RESUME_HOLD_MS = 2000;
-    /** Root emitter hold for a live activation; released at onDeactivated (capped in case that never comes). */
-    static final long SESSION_HOLD_MS = 1500;
     static final long STALL_MS = 6000;
     private static final android.os.Handler STALL_CHECK = new android.os.Handler(android.os.Looper.getMainLooper());
     private static volatile long resumeHoldUntil = 0;
@@ -405,7 +287,6 @@ public class NameDropHceService extends HostApduService {
         if (resp != null && resp.length >= 2 && resp[resp.length - 2] == (byte) 0x6A
                 && resp[resp.length - 1] == (byte) 0x88) {
             resumeHoldUntil = System.currentTimeMillis() + RESUME_HOLD_MS;
-            NameDropControl.sendHold(RESUME_HOLD_MS);
             noteRedirect();
             Probe.line("SNAP resume hold ON (" + RESUME_HOLD_MS + " ms) - cycle re-arms paused until the re-select");
         } else if (apdu != null && apdu.length >= 4 && apdu[0] == 0x00 && apdu[1] == (byte) 0xCA
@@ -453,21 +334,6 @@ public class NameDropHceService extends HostApduService {
         return answerNdef;
     }
 
-    public static void setRotateNdef(boolean on) {
-        rotateNdef = on;
-        Probe.line("NDEF rotate -> " + on
-                + (on ? "  (tests the tag-content debounce)"
-                      : "  (FIXED record - the control arm; expect decay to persist)"));
-        // Apply now when idle; if a read is in flight, onDeactivated applies it.
-        if (!inSession) {
-            applyNdefPolicy("policy change");
-        }
-    }
-
-    public static boolean isRotateNdef() {
-        return rotateNdef;
-    }
-
     /** Build NLEN + one URI record for "https://" + NDEF_URI_PREFIX + nonce. */
     private static byte[] buildNdefFile(String nonce) {
         byte[] uri = (NDEF_URI_PREFIX + nonce).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
@@ -485,25 +351,14 @@ public class NameDropHceService extends HostApduService {
         return out;
     }
 
-    /**
-     * Set the record the next activation will be served: a fresh nonce when rotating, the pinned one
-     * when not. Never called while a read is in flight.
-     */
+    /** Pick a fresh record for the next activation. Never called while a read is in flight. */
     private static void applyNdefPolicy(String why) {
-        String nonce;
-        if (rotateNdef) {
-            StringBuilder sb = new StringBuilder(NDEF_NONCE_CHARS);
-            for (int i = 0; i < NDEF_NONCE_CHARS / 2; i++) {
-                sb.append(String.format("%02x", NDEF_RNG.nextInt(256)));
-            }
-            nonce = sb.toString();
-        } else {
-            nonce = NDEF_FIXED_NONCE;
+        StringBuilder sb = new StringBuilder(NDEF_NONCE_CHARS);
+        for (int i = 0; i < NDEF_NONCE_CHARS / 2; i++) {
+            sb.append(String.format("%02x", NDEF_RNG.nextInt(256)));
         }
+        String nonce = sb.toString();
         String uri = NDEF_URI_PREFIX + nonce;
-        if (uri.equals(ndefUri)) {
-            return;                    // pinned control re-applying; say nothing
-        }
         ndefFileBytes = buildNdefFile(nonce);
         ndefUri = uri;
         // Log each new record, so the log shows every activation got a different one.

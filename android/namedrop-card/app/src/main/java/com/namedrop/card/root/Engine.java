@@ -225,7 +225,6 @@ public final class Engine {
         if (stopped) return;
         stopped = true;
         emit("STOPPING", why);
-        if (emitter != null) emitter.stop();
         if (moduleArmed) {
             disarmModule();
             emit("HOOK", "module disarmed");
@@ -303,36 +302,6 @@ public final class Engine {
     /** The NFC hook (the LSPosed module, below) is rewriting discovery: hooked timing. */
     private static volatile boolean hookActive;
 
-    // ---- the ECP emit cycle, run as uid 0 ----
-    // Opt-in: `touch /data/local/tmp/namedrop/root-emit`. Then the Engine owns reader mode (uid 0 isn't
-    // reset when the app leaves the foreground), and the app stops touching it after
-    // `ENGINE EMITTER started`. Timing: hooked 500/300, unhooked 500/2000 (NameDropControl's values).
-    static final String ROOT_EMIT = "/data/local/tmp/namedrop/root-emit";
-    private static RootEmitter emitter;
-
-    private static void emitterTiming() {
-        RootEmitter e = emitter;
-        if (e == null) return;
-        if (hookActive) e.setCycle(500, 300);   // = NameDropControl.HOOKED_ON_MS/OFF_MS
-        else e.setCycle(500, 2000);
-    }
-
-    private static void startEmitter() {
-        if (!new File(ROOT_EMIT).exists()) {
-            emit("EMITTER", "app-driven (no " + ROOT_EMIT + ")");
-            return;
-        }
-        try {
-            RootEmitter e = new RootEmitter(Engine::emit);
-            emitter = e;
-            emitterTiming();
-            e.start();
-        } catch (Exception ex) {
-            emitter = null;
-            emit("EMITTER_ERROR", "root emitter unavailable: " + ex + " -- app-driven");   // never fatal
-        }
-    }
-
     // ---- the NFC coexist hook (xposed/NfcCoexistModule + cpp/nd_nfc_hook.cpp) ----
     // LSPosed loads it into com.google.android.nfc so the phone can emit ECP and stay an HCE card at
     // once. It acts only while debug.namedrop.hook=1; its "rewrite ok" log line means it's active.
@@ -383,7 +352,7 @@ public final class Engine {
         // The module sees the switch only at an enableDiscovery call, and there are none with the screen
         // off. So wait for the screen to be on and unlocked, show it 0, then 1, then start the timeout.
         Thread arm = new Thread(() -> {
-            RootEmitter gate = new RootEmitter((t, d) -> { });
+            ScreenGate gate = new ScreenGate();
             try {
                 while (!stopped && !gate.screenOk()) Thread.sleep(300);
                 if (stopped) return;
@@ -450,7 +419,6 @@ public final class Engine {
                     if (!hookActive && !gapBypassed) {
                         hookActive = true;
                         emit("HOOK", "active rm-listen" + (moduleGap ? "+gap" : "") + " (LSPosed module)");
-                        emitterTiming();
                     }
                     emit("HOOK_REWRITES", ln.replaceAll(".*rewrite ok n=(\\d+).*", "$1"));
                 } else if (ln.contains("loaded:") && hookActive) {
@@ -519,7 +487,6 @@ public final class Engine {
                     hookActive = false;
                     emit("HOOK_BYPASSED", "the listen-only gap was polled onto the air (tech_mask " + mask
                             + "): the NFC service no longer goes through the hook -- reboot the phone; unhooked timing until then");
-                    emitterTiming();
                 }
             }
         } catch (Exception ignored) {
@@ -730,7 +697,6 @@ public final class Engine {
 
             stage = "NFC hook";
             emit("READY", "bump away");
-            startEmitter();
             startHook();
             startGapWatch();
         } catch (Throwable t) {
@@ -766,9 +732,6 @@ public final class Engine {
                     if (NameDropReceiver.instance != null) NameDropReceiver.instance.setListener(u);
                 }
                 if (ln.startsWith("still ")) still(ln.substring(6).trim());
-                if (ln.startsWith("hold ") && emitter != null) {
-                    try { emitter.holdFor(Long.parseLong(ln.substring(5).trim())); } catch (NumberFormatException ignored) { }
-                }
             }
             shutdown(ln == null ? "stdin closed (app gone)" : "stop requested");
         } catch (Exception e) {

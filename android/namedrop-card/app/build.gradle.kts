@@ -61,7 +61,7 @@ dependencies {
     implementation(files("../flupke-patch/flupke-0.9.4-namedrop.jar"))
     implementation("tech.kwik:qpack:2.0.1")
     implementation("com.googlecode.plist:dd-plist:1.28")
-    // The "iOS" look on the home screen: android/namedrop-ui/ui (no dependencies of its own).
+    // The NameDrop animation library, ui/ (no dependencies of its own).
     implementation(project(":ui"))
     // LSPosed provides the Xposed API at run time; it must NOT be packaged into the APK.
     compileOnly("de.robv.android.xposed:api:82")

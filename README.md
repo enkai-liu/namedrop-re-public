@@ -156,12 +156,12 @@ switching to reader mode. More in [docs/hardware.md](docs/hardware.md).
 ## Layout
 
 ```
-android/     namedrop-card: the Pixel app (NFC card and reader; as root also AWDL + QUIC)
-             namedrop-ui: the NameDrop animation library the app's "iOS" look uses
+android/     namedrop-card: the Pixel app (NFC card and reader; as root also AWDL + QUIC),
+             with its NameDrop animation library in namedrop-card/ui
 scripts/     identity and cert generation, tests; for the Linux setup also AWDL, receivers, preflight
 docs/        Linux setup, hardware notes, ECP frame reference
 firmware/    Proxmark3 standalone mode for the Linux setup (GPL-3.0)
-patches/     Flupke patch; for the Linux setup an OWL patch and a Proxmark3 Makefile patch
+patches/     for the Linux setup: an OWL patch and a Proxmark3 Makefile patch
 samples/     the contact card the Linux receiver sends back
 ```
 
@@ -177,8 +177,8 @@ samples/     the contact card the Linux receiver sends back
 ## License
 
 MIT, see [LICENSE](LICENSE). `firmware/hf_namedrop.c` is GPL-3.0-or-later, per its header.
-`patches/flupke-0.9.4-no-authority.patch` and `android/namedrop-card/flupke-patch/src/` modify
-Flupke and are LGPL-3.0, like Flupke; `android/namedrop-card/kwik-patch/build.sh` patches Kwik
+`android/namedrop-card/flupke-patch/src/` modifies
+Flupke and is LGPL-3.0, like Flupke; `android/namedrop-card/kwik-patch/build.sh` patches Kwik
 (LGPL-3.0) at build time.
 
 This is experimental research software for exchanging contacts between devices you own.

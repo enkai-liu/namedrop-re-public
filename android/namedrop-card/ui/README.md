@@ -1,15 +1,9 @@
-# namedrop-ui — the NameDrop animation, sound and haptics, on their own
+# ui — the NameDrop animation, sound and haptics
 
-Nothing here touches NFC, AWDL or the network.
+A Gradle module of the app with no dependencies (Java, plain `android.*`). Nothing here touches NFC,
+AWDL or the network.
 
-- `ui/` — the library. Java, plain `android.*`, **no dependencies**. This is what `namedrop-card` takes.
-- `tools/preview_shader.py` — numpy copy of the shader + timeline; renders a contact sheet from any
-  screenshot so the look can be tuned without an emulator. Keep its numbers in step with the Java.
-
-Built as part of `android/namedrop-card`, which includes `ui/` as a Gradle module. Keep Gradle and AGP
-versions the same in both.
-
-## Integrating (namedrop-card side)
+## Using it
 
 The whole surface is `com.namedrop.ui.NameDropUi`. Create a `NameDropView`, add it full-size to an
 Activity or an overlay window, and call:
@@ -25,10 +19,6 @@ Activity or an overlay window, and call:
 
 Main thread only. `backdrop` is a still of the current screen; the view never captures the screen itself.
 Taps come back through `NameDropUi.Listener`; the UI changes nothing on a tap by itself.
-
-Gradle: add `include(":ui")` with `project(":ui").projectDir = file("../namedrop-ui/ui")` to
-namedrop-card's `settings.gradle.kts`, add `id("com.android.library") version "8.6.1" apply false` to its
-root `build.gradle.kts`, and `implementation(project(":ui"))` to `app/build.gradle.kts`.
 
 Minimal wiring:
 

@@ -24,8 +24,7 @@ import java.util.List;
  * <ul>
  *   <li>our SNAP reader pushes the share-sheet label (SnapReader.offerFiles);</li>
  *   <li>our card refuses a NameDrop-labelled push (SnapApplet.refuseNameDrop), since an iPhone that
- *       asks for NameDrop runs NameDrop whatever we answer. Forcing our card's label
- *       (SnapApplet.offerLabel) is off by default: adb `--es mode card_offers_files --ez on true`;</li>
+ *       asks for NameDrop runs NameDrop whatever we answer;</li>
  *   <li>after a handshake in either role the engine finds the iPhone's `_asquic` listener and runs
  *       /Ask + /Upload at it.</li>
  * </ul>
@@ -48,8 +47,6 @@ public final class OutgoingFiles {
     }
 
     private static final List<Entry> queue = new ArrayList<>();
-    /** Also offer the share-sheet label as a CARD (see the class comment). */
-    static volatile boolean cardOffers = false;
     /** Last result for the UI: when and what (SENT / SEND_FAILED detail). */
     public static volatile long lastResultAt;
     public static volatile String lastResult = "";
@@ -129,16 +126,9 @@ public final class OutgoingFiles {
     static void apply() {
         boolean on = hasQueued();
         SnapReader.offerFiles = on;
-        SnapApplet.offerLabel = on && cardOffers ? SnapReader.LABEL_SHARESHEET : null;
         SnapApplet.refuseNameDrop = on;
         // Our ECP random picks the iPhone's role (EcpEmitter.setPayloadPrefix): to send, our reader must run SNAP.
         EcpEmitter.setPayloadPrefix(on ? "00ff" : "c0ff");
-    }
-
-    static void setCardOffers(boolean on) {
-        cardOffers = on;
-        apply();
-        Probe.line("SEND card offers the share-sheet label while a file is queued: " + on);
     }
 
     private static String displayName(ContentResolver cr, Uri uri) {

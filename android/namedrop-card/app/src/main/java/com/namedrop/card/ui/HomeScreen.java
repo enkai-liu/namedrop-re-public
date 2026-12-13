@@ -122,7 +122,7 @@ public final class HomeScreen extends FrameLayout {
     /** An /Ask with no file after this long: the transfer stalled or was cancelled. */
     private static final long FILE_TIMEOUT_MS = 45_000;
 
-    // ---- the iOS look (namedrop-ui's NameDropView), driven by IosBump ----
+    // ---- the iOS look (ui/'s NameDropView), driven by IosBump ----
     private IosBump ios;
     /** A still of the home screen, refreshed about once a second while waiting, so the glow starts at once. */
     private android.graphics.Bitmap iosStill;
@@ -290,7 +290,7 @@ public final class HomeScreen extends FrameLayout {
         pressable(primary);
         col.addView(primary, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(58)));
 
-        // The iOS look: the namedrop-ui overlay, topmost, INVISIBLE until a bump starts it. Its state
+        // The iOS look: the ui/ library's overlay, topmost, INVISIBLE until a bump starts it. Its state
         // machine (IosBump) is shared with the always-on overlay that plays it over other apps.
         ios = new IosBump(a, h, new IosBump.Stills() {
             @Override public android.graphics.Bitmap ready() {

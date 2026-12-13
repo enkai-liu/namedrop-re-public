@@ -103,37 +103,9 @@ final class NameDropControl {
         return lastCard;
     }
 
-    /**
-     * The root Engine owns reader mode (`ENGINE EMITTER started`). While true the app must not call
-     * enable/disableReaderMode: it's one global slot, and our disable would clear the Engine's burst.
-     */
-    private static volatile boolean rootEmitting;
-
-    static boolean isRootEmitting() {
-        return rootEmitting;
-    }
-
-    private static final java.util.concurrent.ExecutorService HOLDS =
+    /** Writes to the engine's stdin, off the caller's thread (never blocks the NFC thread). */
+    private static final java.util.concurrent.ExecutorService SENDS =
             java.util.concurrent.Executors.newSingleThreadExecutor();
-
-    /**
-     * Tell the root emitter to defer re-arms for `ms` (0 = release). Called from the HCE service, so it
-     * only enqueues: processCommandApdu must not do IPC.
-     */
-    static void sendHold(long ms) {
-        if (!rootEmitting) return;
-        HOLDS.execute(() -> {
-            synchronized (NameDropControl.class) {
-                if (stdin == null) return;
-                try {
-                    stdin.write(("hold " + ms + "\n").getBytes(StandardCharsets.UTF_8));
-                    stdin.flush();
-                } catch (Exception e) {
-                    Log.w(TAG, "hold: " + e);
-                }
-            }
-        });
-    }
 
     /**
      * Our reader completed SNAP with an iPhone: tell the engine to connect to that iPhone's _asquic
@@ -141,7 +113,7 @@ final class NameDropControl {
      */
     static void sendConnect(String peerUuid) {
         if (peerUuid == null) return;
-        HOLDS.execute(() -> {
+        SENDS.execute(() -> {
             synchronized (NameDropControl.class) {
                 if (stdin == null) return;
                 try {
@@ -156,7 +128,7 @@ final class NameDropControl {
 
     /** One line to a running engine, off the caller's thread (never blocks the NFC thread). */
     static void sendLine(String line) {
-        HOLDS.execute(() -> {
+        SENDS.execute(() -> {
             synchronized (NameDropControl.class) {
                 if (stdin == null) return;
                 try {
@@ -179,7 +151,7 @@ final class NameDropControl {
 
     /** Tell the engine which listener UUID we just handed out over NFC (SnapIdentity.onNew). */
     static void sendAnnounce(String uuid) {
-        HOLDS.execute(() -> {
+        SENDS.execute(() -> {
             synchronized (NameDropControl.class) {
                 if (stdin == null) return;
                 try {
@@ -224,7 +196,6 @@ final class NameDropControl {
         loadHookedCycle(ctx);
         EcpEmitter.setCycle(hookedOnMs, hookedOffMs);
         EcpEmitter.setNamedropPerAirdrop(ND_PER_AD);
-        EcpEmitter.setRotatePayload(true);
         EcpEmitter.setArm(EcpEmitter.Arm.CYCLE);
         NameDropHceService.setAnswerNdef(false);
         TakeConfig.save(ctx);
@@ -418,17 +389,7 @@ final class NameDropControl {
             // The Engine re-raises a dropped link itself: back to Ready.
             case "LINK_UP": if ("LINK_DOWN".equals(state)) state = "READY"; break;
             case "ERROR": case "SU_DENIED": state = "ERROR"; endHookPending(); break;
-            case "STOPPED": case "EXITED": state = "OFF"; hooked = false; rootEmitting = false; endHookPending(); break;
-            case "EMITTER":
-                if (detail.startsWith("started")) {
-                    rootEmitting = true;
-                    // Hand reader mode over: clear the app's own burst, once, before going hands-off.
-                    MAIN.post(EcpEmitter::releaseToRoot);
-                } else if (detail.startsWith("stopped")) {
-                    rootEmitting = false;
-                }
-                break;
-            case "EMITTER_ERROR": rootEmitting = false; break;
+            case "STOPPED": case "EXITED": state = "OFF"; hooked = false; endHookPending(); break;
             case "HOOK":
                 if (detail.startsWith("active")) {
                     // Hooked, the card stays selectable while emitting, so shorten the OFF window.

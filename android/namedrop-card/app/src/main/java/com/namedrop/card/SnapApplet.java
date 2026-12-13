@@ -40,12 +40,6 @@ public final class SnapApplet {
     private static final int MAX_LABEL = 64;
 
     /**
-     * When non-null, answer with this key-1 label instead of echoing the reader's. OutgoingFiles sets
-     * it to the share-sheet label while a file is queued. Off: adb `--es mode card_offers_files --ez on false`.
-     */
-    public static volatile byte[] offerLabel = null;
-
-    /**
      * While a file is queued to send, refuse (6A82) a ServerInfo push with the NameDrop label, so the
      * bump can't turn into a contact exchange. Share-sheet pushes are still answered. Off by default.
      */
@@ -236,11 +230,7 @@ public final class SnapApplet {
             }
         }
 
-        byte[] forced = offerLabel;
-        if (forced != null) {
-            peerLabel = label == null ? null : asciiOf(label);
-            label = forced;
-        } else if (label == null) {
+        if (label == null) {
             // Unparseable, or no reader ServerInfo at all -> our own baked-in label.
             label = slice(SnapBlobs.SERVERINFO, hl,
                     SnapBlobs.SERVERINFO.length - hl - SnapBlobs.SI_TAIL.length);

@@ -17,8 +17,7 @@ import android.os.Parcel;
  *
  * {@link BinderSlot}: a raw INfcAdapter.setReaderMode transaction with our own token and callback.
  * NfcService accepts it from the background because we hold WRITE_SECURE_SETTINGS (granted over
- * adb, no root), and never resets it when the app leaves the foreground. Unlike the uid-0
- * RootEmitter, it keeps everything the app's emitter does.
+ * adb, no root), and never resets it when the app leaves the foreground.
  *
  * Codes from framework-nfc.jar (NFC APEX 372038780): INfcAdapter.setReaderMode = 15,
  * IAppCallback.onTagDiscovered = 1. Both fields are hidden API, so they're constants here;

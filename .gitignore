@@ -1,64 +1,36 @@
 # Python
 __pycache__/
 *.py[cod]
-*.egg-info/
-.eggs/
-build/
-dist/
 .venv/
-venv/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
 
-# OWL / build artifacts
+# OWL build
 third_party/owl/build/
 *.o
 *.so
 
-# Contact cards received by the receivers
+# Contact cards the Linux receiver saved, and iPhone log archives (scripts/iphone-log-collect.sh)
 received/
-
-# Captures / scratch / takes
 captures/
-takes/
 *.pcap
 *.pcapng
-scratch/
 
-# OS
 .DS_Store
 
-# Local config (deploy targets, device addrs)
-.env
-*.local
-
-# The SNAP card identity: PRIVATE keys for the applet in hf_namedrop_snap.h.
-# Regenerate both halves together with scripts/build-snap-serverinfo.py -- the header
-# holds only the public blob, this file holds the private half the AWDL leg needs.
-# The header is generated per identity too, so a committed copy would be someone else's.
+# Your SNAP identity and everything generated from it (scripts/build-snap-serverinfo.py,
+# scripts/mint-snapkey-cert.sh). The private keys are yours; a committed copy would be someone
+# else's identity.
 snap-identity.json
 firmware/hf_namedrop_snap.h
-
-# Extracted Apple-ID credentials -- NEVER commit these.
+android/namedrop-card/app/src/main/java/com/namedrop/card/SnapBlobs.java
+scratchpad/asquic-keys/
 *.pem
-*.cms
-key.raw
-kc_*.bin
 
-# Android card app. SnapBlobs.java is generated per identity by build-snap-serverinfo.py,
-# so a committed copy would be someone else's identity with no private half.
+# Android builds
 android/**/build/
 android/**/.gradle/
-android/**/local.properties
-android/namedrop-card/app/src/main/java/com/namedrop/card/SnapBlobs.java
-# Built by android/namedrop-card/flupke-patch/build.sh.
-android/namedrop-card/flupke-patch/flupke-0.9.4-namedrop.jar
-
-# The _asquic TLS keypair from mint-snapkey-cert.sh. Its private key IS the SNAP identity's.
-scratchpad/asquic-keys/
-
-# Built by android/namedrop-card/kwik-patch/build.sh.
-android/namedrop-card/kwik-patch/kwik-0.12.1-namedrop.jar
-# Native build state of any Android project.
 android/**/.cxx/
+android/**/local.properties
+
+# Built by flupke-patch/build.sh and kwik-patch/build.sh
+android/namedrop-card/flupke-patch/flupke-0.9.4-namedrop.jar
+android/namedrop-card/kwik-patch/kwik-0.12.1-namedrop.jar

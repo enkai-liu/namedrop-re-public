@@ -30,11 +30,9 @@ public final class EcpEmitter {
     private static final int FLAG_POLLING_DISABLE = 0x1000;
 
     /**
-     * Our NameDrop ECP frame (TCI 010001), 14 bytes. The NFCC appends CRC_A itself, so never pass the
-     * 16-byte form: it would air an 18-byte frame with a CRC over the old CRC.
+     * The AirDrop ECP frame (TCI 010000); the all-zero payload is real. Frames here are 14 bytes without
+     * CRC_A: the NFCC appends it, so passing the 16-byte form would air a CRC over the old CRC.
      */
-    public static final String FRAME_NAMEDROP = "6a02890500010001c0ffeebeef69";
-    /** The AirDrop ECP frame (TCI 010000). The all-zero payload is real: the iPhone sends exactly this. */
     public static final String FRAME_AIRDROP = "6a02890500010000000000000000";
 
     public enum Arm {
@@ -48,7 +46,6 @@ public final class EcpEmitter {
     }
 
     private static volatile Arm arm = Arm.OFF;
-    private static volatile String frameHex = FRAME_NAMEDROP;
     private static volatile String frameAirdropHex = FRAME_AIRDROP;
 
     /** ON must cover at least one emission (~207 ms cadence). OFF is the window for the iPhone to poll us. */
@@ -67,26 +64,9 @@ public final class EcpEmitter {
         return arm;
     }
 
-    public static String getFrameHex() {
-        return frameHex;
-    }
-
     public static void setArm(Arm a) {
         arm = a;
         Probe.line("EMIT arm -> " + a);
-    }
-
-    /** Rejects frames the annotation can't carry (1-16 bytes), which the NFCC would drop silently. */
-    public static boolean setFrameHex(String hex) {
-        String clean = hex == null ? "" : hex.trim().replace(" ", "").toLowerCase();
-        if (clean.length() < 2 || clean.length() % 2 != 0 || clean.length() > 32
-                || !clean.matches("[0-9a-f]+")) {
-            Probe.line("EMIT frame REJECTED (need 1-16 bytes of hex): " + hex);
-            return false;
-        }
-        frameHex = clean;
-        Probe.line("EMIT frame -> " + clean + "  (" + clean.length() / 2 + " bytes)");
-        return true;
     }
 
     private static byte[] hexToBytes(String h) {
@@ -97,35 +77,8 @@ public final class EcpEmitter {
         return out;
     }
 
-    /** The OFF half of CYCLE: drop reader mode so HCE routing returns. The arm stays CYCLE. */
+    /** The slot of the last apply, so the reader callback can reach its NfcAdapter. */
     private static volatile ReaderSlot lastSlot;
-    private static boolean rootNoted = false;
-
-    /** The root Engine took over reader mode: drop ours once and stay out of its way. */
-    static void releaseToRoot() {
-        ReaderSlot sl = lastSlot;
-        if (sl != null) {
-            try {
-                sl.disable();
-            } catch (Exception ignored) {
-                // not resumed: we hold no reader mode then anyway
-            }
-        }
-        Probe.line("EMIT handed to the root Engine: the app no longer sets reader mode");
-    }
-
-    /** True (and logs once) when the root Engine owns reader mode, so the app must not touch it. */
-    private static boolean rootOwns() {
-        if (!NameDropControl.isRootEmitting()) {
-            rootNoted = false;
-            return false;
-        }
-        if (!rootNoted) {
-            rootNoted = true;
-            Probe.line("EMIT app cycle idle -- the root Engine is emitting");
-        }
-        return true;
-    }
 
     /**
      * OFF step as a listen-only gap. Keeping our field up blocks the iPhone from polling, and reader
@@ -133,20 +86,19 @@ public final class EcpEmitter {
      * reader mode carrying GAP_ANNOTATION, which the hook (xposed/NfcCoexistModule) turns into
      * "no polling, HCE on". Unhooked, the marker would be aired, so we re-arm our frame instead.
      */
-    static volatile boolean listenGapWhenHooked = true;
     static final String GAP_ANNOTATION_HEX = "4e4447415000";  // "NDGAP\0"; must match the hook
     private static int listenGapNoted = -1;
 
     /** Returns false when the gap can't be used, so the caller re-arms instead. */
     public static boolean cycleListenGap(ReaderSlot slot) {
-        boolean ok = listenGapWhenHooked && NameDropControl.isHooked() && NameDropControl.hookKnowsGap();
+        boolean ok = NameDropControl.isHooked() && NameDropControl.hookKnowsGap();
         int st = ok ? 1 : 0;
         if (st != listenGapNoted) {
             listenGapNoted = st;
             Probe.line(ok ? "EMIT cycle: OFF step is a LISTEN-ONLY gap (hook: polling off, card on, no frame)"
                           : "EMIT cycle: OFF step re-arms our frame (no gap-capable hook yet)");
         }
-        if (!ok || rootOwns() || slot == null) return false;
+        if (!ok || slot == null) return false;
         lastSlot = slot;
         flipAltTech();  // differ from the ON step, or NfcService skips it as unchanged
         Bundle extras = new Bundle();
@@ -161,7 +113,6 @@ public final class EcpEmitter {
     }
 
     public static void cycleOff(ReaderSlot slot) {
-        if (rootOwns()) return;
         if (slot == null) {
             return;
         }
@@ -201,10 +152,9 @@ public final class EcpEmitter {
      * The first two bytes stay as the prefix (`c0ff`), which no Apple device emits, so sniffs can tell
      * our frames apart.
      */
-    private static volatile boolean rotatePayload = true;
     private static final java.util.Random RNG = new java.util.Random();
     private static final String PAYLOAD_SENTINEL_PREFIX = "c0ff";
-    private static final String NAMEDROP_HEADER = "6a02890500010001";
+    private static final String NAMEDROP_HEADER = "6a02890500010001";   // NameDrop ECP, TCI 010001
 
     /**
      * The 6 payload bytes decide the iPhone's role. rapportd compares them with its own random as an
@@ -224,21 +174,8 @@ public final class EcpEmitter {
                 ? " (sending: the iPhone should wait as a card, our reader runs SNAP)" : " (NameDrop default)"));
     }
 
-    public static void setRotatePayload(boolean on) {
-        rotatePayload = on;
-        Probe.line("EMIT rotatePayload -> " + on
-                + (on ? "  (defeats the iOS same-frame debounce)" : "  (FIXED payload - expect one glow only)"));
-    }
-
-    public static boolean isRotatePayload() {
-        return rotatePayload;
-    }
-
     /** A fresh NameDrop frame: header + role prefix + 4 random bytes. */
     private static String nextNamedropHex() {
-        if (!rotatePayload) {
-            return frameHex;
-        }
         StringBuilder sb = new StringBuilder(NAMEDROP_HEADER).append(payloadPrefix);
         for (int i = 0; i < 4; i++) {
             sb.append(String.format("%02x", RNG.nextInt(256)));
@@ -275,14 +212,13 @@ public final class EcpEmitter {
      * ignores annotation changes when comparing configs, so each re-arm flips NFC-V in the tech mask
      * to force a real reconfiguration.
      */
-    static volatile boolean noDefaultFrameWhenHooked = true;
     private static volatile boolean altTech = false;
     private static boolean noDefaultNoted = false;
 
     /** True when the CYCLE OFF step should re-arm rather than call disableReaderMode. */
     public static boolean cycleSkipsDefaultFrame() {
         // Also while the hook is still coming up after Start.
-        boolean on = noDefaultFrameWhenHooked && (NameDropControl.isHooked() || NameDropControl.isHookPending());
+        boolean on = NameDropControl.isHooked() || NameDropControl.isHookPending();
         if (on != noDefaultNoted) {
             noDefaultNoted = on;
             Probe.line(on ? "EMIT cycle: NO default-frame window (" + (NameDropControl.isHooked() ? "hooked" : "hook pending")
@@ -326,7 +262,6 @@ public final class EcpEmitter {
     /** Apply the current arm. Called on every resume, since reader mode is dropped when we leave the foreground. */
     public static void apply(ReaderSlot slot, String why) {
         if (slot != null) lastSlot = slot;
-        if (rootOwns()) return;
         if (slot == null) {
             Probe.line("EMIT apply SKIPPED - no NfcAdapter  [" + why + "]");
             return;
@@ -388,8 +323,6 @@ public final class EcpEmitter {
      * the reader (SnapReader). Activation 1 ends in a 6A88 redirect; we then let the link drop so the
      * next poll finds the iPhone again for activation 2.
      */
-    static volatile boolean READER_SNAP = true;
-
     private static void probeTagAsCard(Tag tag) {
         android.nfc.tech.NfcA a = android.nfc.tech.NfcA.get(tag);
         android.nfc.tech.IsoDep d = android.nfc.tech.IsoDep.get(tag);
@@ -403,7 +336,6 @@ public final class EcpEmitter {
             return;
         }
         Probe.line(id.toString());
-        if (!READER_SNAP) return;
         NameDropHceService.holdForReader(1500);
         long t0 = System.nanoTime();
         SnapReader.Result res = null;

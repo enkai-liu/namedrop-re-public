@@ -18,26 +18,11 @@ public final class Probe {
     private static long t0 = 0;
     private static int apduCount = 0;
 
-    private static int pollFrames = 0;
-    private static int ecpFrames = 0;
-    private static int autoTransactFrames = 0;
 
     private Probe() {}
 
     public static synchronized int nextApduIndex() {
         return ++apduCount;
-    }
-
-    /** Running totals for the polling loop, so a take with no transaction shows whether we were polled at all. */
-    public static synchronized void countPollingFrames(int n, int ecp, int autoTransact) {
-        pollFrames += n;
-        ecpFrames += ecp;
-        autoTransactFrames += autoTransact;
-    }
-
-    public static synchronized String pollSummary() {
-        return "poll=" + pollFrames + " ecp=" + ecpFrames
-                + " autoTransact=" + autoTransactFrames;
     }
 
     /**
@@ -71,9 +56,6 @@ public final class Probe {
     public static synchronized void clear() {
         LINES.clear();
         apduCount = 0;
-        pollFrames = 0;
-        ecpFrames = 0;
-        autoTransactFrames = 0;
         t0 = 0;
     }
 

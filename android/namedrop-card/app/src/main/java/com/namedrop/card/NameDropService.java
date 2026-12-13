@@ -94,15 +94,6 @@ public class NameDropService extends Service {
         return s != null && s.driver != null && s.driver.isGateHeld();
     }
 
-    /** ModeReceiver `overlay_demo`: play a fake bump in the overlay. */
-    static void overlayDemo() {
-        NameDropService s = instance;
-        if (s == null || s.overlay == null) {
-            Probe.line("OVERLAY demo: NameDrop service not running");
-            return;
-        }
-        s.main.post(s.overlay::demo);
-    }
 
     static boolean isRunning() {
         return instance != null;

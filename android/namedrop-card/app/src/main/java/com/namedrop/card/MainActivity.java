@@ -64,16 +64,8 @@ public class MainActivity extends Activity {
         if (getActionBar() != null) {
             getActionBar().hide();
         }
-        if (nfcAdapter == null) {
-            // No NFC (the emulator): script the home screen so the animations can be previewed.
-            com.namedrop.card.ui.DemoHost demo = new com.namedrop.card.ui.DemoHost(this);
-            home = new HomeScreen(this, demo);
-            demo.attach(home);
-        } else {
-            home = new HomeScreen(this, homeHost);
-            final HomeScreen h = home;
-            NameDropHceService.activationListener = h::onCardActivation;
-        }
+        home = new HomeScreen(this, homeHost);
+        NameDropHceService.activationListener = home::onCardActivation;
         setContentView(home);
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
         WindowInsetsController wic = getWindow().getInsetsController();
@@ -306,7 +298,7 @@ public class MainActivity extends Activity {
      */
     private void applyEmitter(String why) {
         if (nfcAdapter == null) return;
-        if (NameDropService.drivesCycle() || NameDropControl.isRootEmitting()) {
+        if (NameDropService.drivesCycle()) {
             if (actDriver != null && actDriver.isRunning()) {
                 actDriver.stop(false);
                 Probe.line("EMIT the background service drives the cycle; the Activity stays hands-off");
@@ -330,10 +322,9 @@ public class MainActivity extends Activity {
             }
         }
         // Drop reader mode explicitly so the log shows when emission stopped.
-        if (NameDropControl.isRootEmitting() || NameDropService.drivesCycle()) {
-            // Leave reader mode alone: the background owner keeps emitting while we're not in the foreground.
-            Probe.line("EMIT onPause - " + (NameDropService.drivesCycle() ? "the NameDrop service"
-                    : "root Engine") + " keeps emitting in the background");
+        if (NameDropService.drivesCycle()) {
+            // Leave reader mode alone: the service keeps emitting while we're not in the foreground.
+            Probe.line("EMIT onPause - the NameDrop service keeps emitting in the background");
         } else if (nfcAdapter != null && EcpEmitter.getArm() != EcpEmitter.Arm.OFF) {
             try {
                 nfcAdapter.disableReaderMode(this);
@@ -357,7 +348,7 @@ public class MainActivity extends Activity {
         if (NameDropService.drivesCycle()) {
             if (actDriver != null && actDriver.isRunning()) applyEmitter("handed to the service");
         } else if (nfcAdapter != null && actDriver().stale()) {
-            applyEmitter("arm/frame changed");
+            applyEmitter("arm changed");
         }
 
         long now = Probe.elapsedMs();
@@ -369,7 +360,7 @@ public class MainActivity extends Activity {
         if (now - lastHeartbeat >= 10_000) {
             lastHeartbeat = now;
             Probe.line("HEARTBEAT nfc=" + (nfcAdapter != null && nfcAdapter.isEnabled())
-                    + " emit=" + EcpEmitter.getArm() + " " + Probe.pollSummary());
+                    + " emit=" + EcpEmitter.getArm());
         }
     }
 }

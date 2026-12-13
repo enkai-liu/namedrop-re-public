@@ -164,5 +164,5 @@ shared with the home screen.
 
 ## The iOS look
 
-`android/namedrop-ui` is a dependency-free Java library that draws the NameDrop animation, sound
-and haptics, with a demo app of its own (see its README). The home screen uses it.
+[`ui/`](ui/README.md) is a dependency-free Java module that draws the NameDrop animation, sound
+and haptics. The home screen and the overlay use it.

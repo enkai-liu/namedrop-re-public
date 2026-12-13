@@ -184,19 +184,10 @@ public final class SnapReaderCheck {
         SnapReader.offerFiles = false;
         SnapReader.reset();
 
-        System.out.println("Card forced to the share-sheet label (SnapApplet.offerLabel):");
+        System.out.println("Card echoes the reader's label:");
         Card fc = new Card();
         SnapReader.run(fc, t0);   // a NameDrop reader
-        check(fc.answered.get(1).length == 238 + 2, "offerLabel null: a NameDrop push gets 238 B (echo)");
-        SnapReader.reset();
-        SnapApplet.offerLabel = SnapReader.LABEL_SHARESHEET;
-        Card fc2 = new Card();
-        SnapReader.run(fc2, t0);
-        byte[] fa = fc2.answered.get(1);
-        check(fa.length == 248 + 2 && new String(fa, 9, 28, java.nio.charset.StandardCharsets.US_ASCII)
-                .equals("com.apple.airdrop.sharesheet"), "offerLabel set: the same push gets 248 B, share-sheet label");
-        check("com.apple.airdrop.sharesheet".equals(SnapReader.getPeerLabel()), "the reader scrapes that label");
-        SnapApplet.offerLabel = null;
+        check(fc.answered.get(1).length == 238 + 2, "a NameDrop push gets 238 B (echo)");
         SnapReader.reset();
 
 

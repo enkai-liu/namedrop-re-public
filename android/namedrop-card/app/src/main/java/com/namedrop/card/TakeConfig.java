@@ -26,10 +26,7 @@ final class TakeConfig {
                 .putString("emit_arm", EcpEmitter.getArm().name())
                 .putInt("cycle_on_ms", EcpEmitter.getCycleOnMs())
                 .putInt("cycle_off_ms", EcpEmitter.getCycleOffMs())
-                .putBoolean("rotate_payload", EcpEmitter.isRotatePayload())
-                .putString("frame", EcpEmitter.getFrameHex())
                 .putBoolean("answer_ndef", NameDropHceService.isAnswerNdef())
-                .putBoolean("ndef_rotate", NameDropHceService.isRotateNdef())
                 .apply();
     }
 
@@ -55,12 +52,9 @@ final class TakeConfig {
             return;
         }
         try {
-            EcpEmitter.setFrameHex(p.getString("frame", EcpEmitter.getFrameHex()));
-            EcpEmitter.setRotatePayload(p.getBoolean("rotate_payload", EcpEmitter.isRotatePayload()));
             EcpEmitter.setCycle(p.getInt("cycle_on_ms", 0), p.getInt("cycle_off_ms", 0));
             EcpEmitter.setArm(EcpEmitter.Arm.valueOf(p.getString("emit_arm", EcpEmitter.getArm().name())));
             NameDropHceService.setAnswerNdef(p.getBoolean("answer_ndef", NameDropHceService.isAnswerNdef()));
-            NameDropHceService.setRotateNdef(p.getBoolean("ndef_rotate", NameDropHceService.isRotateNdef()));
         } catch (IllegalArgumentException e) {
             Probe.line("CONFIG restore FAILED (" + e + ") - wiping, running on defaults");
             p.edit().clear().apply();
@@ -68,17 +62,14 @@ final class TakeConfig {
         }
         Probe.line("CONFIG RESTORED after process start: arm=" + EcpEmitter.getArm()
                 + " cycle=" + EcpEmitter.getCycleOnMs() + "/" + EcpEmitter.getCycleOffMs()
-                + " answer_ndef=" + NameDropHceService.isAnswerNdef()
-                + " ndef_rotate=" + NameDropHceService.isRotateNdef());
+                + " answer_ndef=" + NameDropHceService.isAnswerNdef());
     }
 
     /** Back to fresh-install defaults, and forget the saved config. */
     static void reset(Context c) {
         prefs(c).edit().clear().commit();
         EcpEmitter.setArm(EcpEmitter.Arm.OFF);
-        EcpEmitter.setRotatePayload(true);
         NameDropHceService.setAnswerNdef(true);
-        NameDropHceService.setRotateNdef(true);
         Probe.line("CONFIG RESET to defaults (saved config wiped)");
     }
 }

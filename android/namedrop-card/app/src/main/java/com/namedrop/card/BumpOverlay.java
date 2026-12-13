@@ -49,13 +49,11 @@ final class BumpOverlay {
 
     /** The card and engine state, read the way MainActivity's HomeScreen.Host reads it. */
     static final IosBump.Source LIVE = new IosBump.Source() {
-        @Override public boolean isEngaged() { return NameDropControl.isEngaged() || demoActive(); }
-        @Override public boolean iPhoneInSession() {
-            return NameDropHceService.isSnapSession() || SystemClock.uptimeMillis() < demoSessUntil;
-        }
+        @Override public boolean isEngaged() { return NameDropControl.isEngaged(); }
+        @Override public boolean iPhoneInSession() { return NameDropHceService.isSnapSession(); }
         @Override public boolean cardActive() { return NameDropHceService.isInSession(); }
         @Override public long lastActivationAt() { return NameDropHceService.lastActivationAt(); }
-        @Override public long handshakeCount() { return NameDropHceService.handshakeCount() + demoHandshakes; }
+        @Override public long handshakeCount() { return NameDropHceService.handshakeCount(); }
         @Override public long redirectCount() { return NameDropHceService.redirectCount(); }
         @Override public long lastRedirectAt() { return NameDropHceService.lastRedirectAt(); }
         @Override public File lastCardFile() { return NameDropControl.getLastCardFile(); }
@@ -97,28 +95,6 @@ final class BumpOverlay {
         });
         NameDropHceService.overlayListener = this::tick;
         ios.view().setBlurBehind(this::blurBehind);
-    }
-
-    // ---- a fake bump, to check the window and still without an iPhone ----
-    //   adb shell am broadcast -p com.namedrop.card -a com.namedrop.card.SET_MODE --es mode overlay_demo
-    // Needs the service running and another app on screen.
-    private static volatile long demoSessUntil, demoUntil;
-    private static volatile long demoHandshakes;
-
-    private static boolean demoActive() {
-        return SystemClock.uptimeMillis() < demoUntil;
-    }
-
-    void demo() {
-        long now = SystemClock.uptimeMillis();
-        demoSessUntil = now + 1100;
-        demoUntil = now + 25_000;
-        Probe.line("OVERLAY demo bump" + (wanted() ? "" : " - NOT shown: our app is on screen or no overlay permission"));
-        tick();
-        main.postDelayed(() -> {
-            demoHandshakes++;
-            tick();
-        }, 1000);
     }
 
     boolean isShowing() {
