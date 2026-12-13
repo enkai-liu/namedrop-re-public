@@ -20,22 +20,20 @@ import android.os.PowerManager;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * ALWAYS-ON NAMEDROP (plan item 7, 2026-12-06): NameDrop runs with the app in the background, like an
- * iPhone, while the screen is on and unlocked.
+ * Always-on NameDrop: runs with the app in the background while the screen is on and unlocked.
  *
- * This foreground service (type connectedDevice) owns what used to need the Activity:
+ * This foreground service (type connectedDevice) owns:
  *  - the root Engine (NameDropControl): mosey0, the receiver, the `_asquic` announcer, the NFC hook;
- *  - the emit cycle (CycleDriver) through a {@link ReaderSlot.BinderSlot}: reader mode from the
- *    background, accepted because we hold WRITE_SECURE_SETTINGS;
- *  - the screen gate: reader mode is cleared whenever the screen is off or locked, or the Pixel would
- *    be no card at all and Wallet could not pay (the project notes);
- *  - the bump animation over whatever app is on screen (BumpOverlay), when our Activity is not.
+ *  - the emit cycle (CycleDriver) through a {@link ReaderSlot.BinderSlot}, allowed from the
+ *    background because we hold WRITE_SECURE_SETTINGS;
+ *  - the screen gate: reader mode is cleared when the screen is off or locked, or the Pixel would be
+ *    no card at all and Wallet couldn't pay;
+ *  - the bump animation over other apps (BumpOverlay) when our Activity isn't showing.
  *
- * Being a foreground service also keeps the process out of the cached-app freezer, which would
- * otherwise stall the Engine's stdout and the card's re-arm holds (always-on-namedrop.md, "Open").
+ * Being a foreground service also keeps the process out of the cached-app freezer.
  *
- * On/off persists ("always_on" in prefs). The service comes back after a reboot (BootReceiver) and
- * after its process is killed (START_STICKY). Stop: the app's button or the notification's Stop.
+ * On/off persists ("always_on" in prefs). It restarts after a reboot (BootReceiver) and after its
+ * process is killed (START_STICKY). Stop: the app's button or the notification.
  */
 public class NameDropService extends Service {
     static final String ACTION_START = "com.namedrop.card.NAMEDROP_START";
@@ -195,11 +193,9 @@ public class NameDropService extends Service {
         }
     };
 
-    // ---- diagnostic: observe mode while armed (2026-12-06) -------------------------------------
-    // One failed bump: the iPhone glowed, the Pixel saw no activation at all, "Hold closer to share",
-    // and a Stop/Start fixed it. Observe mode back ON by a path the module's guard does not catch
-    // would do exactly that (the card goes mute; arming forces it off). Unconfirmed: logcat had
-    // rolled over. So log every change of the real state, every 10 s, to the durable log.
+    // ---- diagnostic: observe mode while armed ----
+    // If observe mode comes back on, the card goes mute. Log every change of the real state, checked
+    // every 10 s, to the durable log.
     private long lastObserveCheck;
     private Boolean lastObserve;
 

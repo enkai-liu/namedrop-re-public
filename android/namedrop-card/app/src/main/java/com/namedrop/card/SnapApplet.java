@@ -1,43 +1,23 @@
 package com.namedrop.card;
 
 /**
- * The com.apple.boop.SNAP applet — gap #2, ported from firmware/hf_namedrop.c.
+ * The com.apple.boop.SNAP applet, ported from firmware/hf_namedrop.c.
  *
- * <h2>Why this exists</h2>
+ * No android.* imports, so scripts/test-snap-applet.py can replay real iPhone bump traces through
+ * this code on a desktop JVM. Keep it that way.
  *
- * On 2026-08-15 an iPhone selected the full 14-byte boop AID off this Pixel and pushed
- * its 248-byte SNAP ServerInfo. We answered a bare {@code 9000}, so iOS gave up and fell
- * back to reading us as an NDEF tag. Gap #1 was cleared by that take; this class is the
- * answer we should have given. Evidence:
- * evidence take pixel-gap1-CLEARED-20260815-030137.
- *
- * <h2>Deliberately free of Android imports</h2>
- *
- * Nothing here touches android.*, so the whole dispatch runs on a desktop JVM. That is
- * what lets scripts/test-snap-applet.py replay both real iPhone bump traces through THIS
- * code and compare byte-for-byte against the Python mirror of the firmware — the same
- * 13/13 gate the Proxmark3 applet passes, rather than a fresh untested implementation.
- * Keep it that way: an android.util.Log call in here costs the desktop test.
- *
- * <h2>The timing budget is real</h2>
- *
- * Our ATS negotiates FWT = 38.66 ms and a real iPhone card answers in 10.6–15.7 ms.
- * processCommandApdu() must not touch disk or IPC, so every blob is a static in
- * {@link SnapBlobs} (baked into the dex, decoded once at class-init) and the work here is
- * array copies. The largest answer is head + a 30-byte label + tail = 248 B, framed as
- * 1 PCB + 248 + 2 SW + 2 CRC = 253 B — inside FSC/FSD 256, so no ISO-DEP chaining.
+ * Timing: FWT is 38.66 ms and a real iPhone card answers in 10.6-15.7 ms. processCommandApdu() must
+ * not touch disk or IPC, so every blob is a static in {@link SnapBlobs} and the work here is array
+ * copies. The largest answer (253 B framed) fits FSC/FSD 256, so no ISO-DEP chaining.
  */
 public final class SnapApplet {
 
-    /** com.apple.boop — matched by PREFIX, as the firmware does. */
+    /** com.apple.boop, matched by prefix like the firmware. */
     private static final byte[] BOOP_AID_PREFIX = {
             (byte) 0xA0, 0x00, 0x00, 0x08, 0x58
     };
 
-    /**
-     * What a real boop card answers to the AID SELECT. Byte-identical to the real card's
-     * frame in both bump takes, CRC included — confirmed against the traces, not assumed.
-     */
+    /** A real boop card's answer to the AID SELECT. */
     private static final byte[] SELECT_RESP = {
             (byte) 0xA5, 0x03, (byte) 0xCE, 0x01, 0x01, (byte) 0x90, 0x00
     };
@@ -48,10 +28,8 @@ public final class SnapApplet {
     private static final byte[] SW_REDIRECT = {0x6A, (byte) 0x88};
 
     /**
-     * The reader's ServerInfo map(6) opens {@code A6 00 44} = map(6), key 0, bytes(4).
-     * Everything after it sits at a fixed offset, so the peer's fields can be lifted
-     * without a CBOR parser — the firmware does this because an ARM7TDMI cannot afford
-     * one inside the FWT, and we keep it so both implementations stay comparable.
+     * The reader's ServerInfo opens {@code A6 00 44} = map(6), key 0, bytes(4). The fields after it are
+     * at fixed offsets, so no CBOR parser (same as the firmware).
      */
     private static final byte[] SI_ANCHOR = {(byte) 0xA6, 0x00, 0x44};
     private static final int SI_OFF_TS = 3;      // bytes(4)  CFAbsoluteTime
@@ -62,20 +40,14 @@ public final class SnapApplet {
     private static final int MAX_LABEL = 64;
 
     /**
-     * When non-null, answer with THIS key-1 label instead of echoing the reader's (2026-11-29). Set by
-     * OutgoingFiles to the share-sheet label while a file is queued, so an iPhone that reads us as a
-     * card during a send is offered the share-sheet flow. Null (the default) keeps the echo and the
-     * replay tests byte-identical. Untested against an iPhone: if the iPhone refuses the mismatch,
-     * turn it off (adb `--es mode card_offers_files --ez on false`) and rely on the reader path.
+     * When non-null, answer with this key-1 label instead of echoing the reader's. OutgoingFiles sets
+     * it to the share-sheet label while a file is queued. Off: adb `--es mode card_offers_files --ez on false`.
      */
     public static volatile byte[] offerLabel = null;
 
     /**
-     * While a file is queued to SEND (2026-11-29): refuse (6A82) a reader's ServerInfo push that carries
-     * the NameDrop label, so the bump cannot turn into a contact exchange. Measured 21:12: an iPhone that
-     * pushed `com.apple.boop.SNAP` ignored our share-sheet answer and ran NameDrop anyway, cards swapped
-     * (evidence take pixel-airdrop-file-SEND-20261129). A share-sheet push is still answered: that is the
-     * flavour that delivered our file at 21:10. Off by default (the replay tests).
+     * While a file is queued to send, refuse (6A82) a ServerInfo push with the NameDrop label, so the
+     * bump can't turn into a contact exchange. Share-sheet pushes are still answered. Off by default.
      */
     public static volatile boolean refuseNameDrop = false;
     /** Where key 2 (the listener UUID) sits inside SnapBlobs.SI_TAIL. */
@@ -88,9 +60,9 @@ public final class SnapApplet {
     public static final class Result {
         public final byte[] response;
         public final String label;
-        /** True only for the boop AID SELECT — the gap-#1 signal worth shouting about. */
+        /** True only for the boop AID SELECT. */
         public final boolean boopSelect;
-        /** True when iOS pushed us its ServerInfo — the gap-#2 signal. */
+        /** True when iOS pushed us its ServerInfo. */
         public final boolean serverInfoPush;
 
         Result(byte[] response, String label, boolean boopSelect, boolean serverInfoPush) {
@@ -107,11 +79,7 @@ public final class SnapApplet {
 
     // ---- per-activation state -------------------------------------------------------
 
-    /**
-     * The reader's own capabilities blob. A real card hands this back VERBATIM when the
-     * reader resumes the session, which is automatically right for either flow — so we
-     * keep the reader's bytes rather than answering with our own.
-     */
+    /** The reader's own capabilities blob. A real card returns it verbatim when the reader resumes. */
     private byte[] capsFromReader;
     private byte[] peerUuid;
     private byte[] peerTs;
@@ -144,16 +112,14 @@ public final class SnapApplet {
     }
 
     /**
-     * The dispatch. Mirrors hf_namedrop.c's switch on INS/P1/P2.
+     * Mirrors hf_namedrop.c's switch on INS/P1/P2.
      *
-     * @return the response body INCLUDING the two status bytes, or null when this APDU is
-     *         not ours — the caller then falls through to its own NDEF handling, which is
-     *         what keeps the tag path working as a control.
+     * @return the response INCLUDING the status bytes, or null when the APDU isn't ours (the caller
+     *         then handles it as NDEF)
      */
     public Result dispatch(byte[] apdu) {
-        // The degenerate 1-byte I-block iOS sends ~200 ms after our SELECT response when
-        // it has nothing to push (5/5 in the PM3 take, spread 1.6 ms — a fixed timeout,
-        // not computation). ND_PROBE_ACTION=1: answer with our ServerInfo unprompted.
+        // The lone 1-byte I-block iOS sends ~200 ms after our SELECT response when it has nothing to push.
+        // Answer with our ServerInfo unprompted (the firmware's ND_PROBE_ACTION=1).
         if (apdu != null && apdu.length > 0 && apdu.length < 4) {
             return new Result(cat(spliceServerInfo(null), SW_OK),
                     "probe (" + apdu.length + "-byte I-block) -> our ServerInfo");
@@ -227,11 +193,8 @@ public final class SnapApplet {
     // ---- the two pieces of real work ------------------------------------------------
 
     /**
-     * Lift the peer's CFAbsoluteTime and bonjourListenerUUID out of its ServerInfo.
-     *
-     * Verifies the fixed sub-tags before trusting the offsets, exactly as the firmware
-     * does — a blind copy at a fixed index would silently produce garbage against any
-     * ServerInfo shaped even slightly differently.
+     * Pull the peer's CFAbsoluteTime and bonjourListenerUUID out of its ServerInfo, checking the fixed
+     * sub-tags before trusting the offsets.
      */
     private boolean scrapeServerInfo(byte[] body) {
         int a = indexOf(body, SI_ANCHOR);
@@ -250,14 +213,9 @@ public final class SnapApplet {
     }
 
     /**
-     * head + the READER's key-1 text item + tail, with the reader's timestamp echoed in.
-     *
-     * We echo the service label rather than choosing one: a NameDrop contact exchange
-     * offers `com.apple.boop.SNAP` (20 B CBOR) and a share sheet offers
-     * `com.apple.airdrop.sharesheet` (30 B), which is the ONLY difference between the
-     * 238/248 and 85/95 payload shapes seen on the air. The bump that cleared gap #1 on
-     * this device offered the sharesheet flavour, so answering a hardcoded 238 would have
-     * been a service mismatch on the very first real exchange.
+     * head + the reader's key-1 label + tail, with the reader's timestamp echoed in. We echo the label
+     * (`com.apple.boop.SNAP` for NameDrop, `com.apple.airdrop.sharesheet` for a share sheet) so we answer
+     * on the service the reader asked for.
      *
      * @param body the reader's ServerInfo, or null to answer with our baked-in default
      */
@@ -296,7 +254,7 @@ public final class SnapApplet {
         System.arraycopy(label, 0, out, hl, label.length);
         System.arraycopy(SnapBlobs.SI_TAIL, 0, out, hl + label.length, SnapBlobs.SI_TAIL.length);
 
-        // Key 2, our listener UUID: fresh per handshake when SnapIdentity.rotate is on (2026-11-29).
+        // Key 2, our listener UUID: fresh per handshake when SnapIdentity.rotate is on.
         System.arraycopy(SnapIdentity.forHandshake(), 0, out, hl + label.length + TAIL_UUID_OFF, 16);
 
         // A real card echoes the reader's CFAbsoluteTime; ours is a placeholder otherwise.

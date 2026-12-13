@@ -13,16 +13,14 @@ import java.util.zip.GZIPInputStream;
 import java.util.zip.Inflater;
 
 /**
- * Decodes an AirDrop /Upload body into files. Pure Java (no android.*), so the Mac harness runs it.
+ * Decodes an AirDrop /Upload body into files. Pure Java, so it runs on the desktop too.
  *
- *   application/x-dvzip  [4-byte BE length][zlib stream] blocks, each inflated and concatenated
- *                        into an ODC ('070707') cpio. This is what a modern Apple sender emits.
- *   application/x-cpio   legacy: a cpio, usually gzip-compressed (stock OpenDrop's sender).
+ *   application/x-dvzip  [4-byte BE length][zlib stream] blocks, inflated and concatenated into an
+ *                        ODC ('070707') cpio. What modern Apple senders use.
+ *   application/x-cpio   legacy: a cpio, usually gzipped (stock OpenDrop).
  *
- * The cpio holds `.`, `./<file>`, `./._<file>` (the AppleDouble sidecar, magic 00051607) and
- * TRAILER!!!. We keep the files and drop the AppleDouble sidecars (Finder metadata, quarantine).
- * the project notes; the fixture tools/fixtures/macos-upload-test-txt.dvzip is a
- * real macOS /Upload.
+ * We keep the files and drop the `./._<file>` AppleDouble sidecars. Test fixture:
+ * tools/fixtures/macos-upload-test-txt.dvzip, a real macOS /Upload.
  */
 public final class AirDropFiles {
     private AirDropFiles() { }
@@ -37,9 +35,8 @@ public final class AirDropFiles {
                 if (off + 4 > raw.length) return null;
                 int len = ((raw[off] & 0xff) << 24) | ((raw[off + 1] & 0xff) << 16) | ((raw[off + 2] & 0xff) << 8) | (raw[off + 3] & 0xff);
                 off += 4;
-                // High bit set = a STORED block: the next len & 0x7fffffff bytes are raw, not zlib.
-                // iOS uses it for data that does not compress (a real iPhone's HEIC, 2026-11-29: 15 zlib
-                // + 16 stored 128 KiB blocks). Missing this rejected every photo with a 400.
+                // High bit set = a stored block: the next len & 0x7fffffff bytes are raw. iOS uses these for data
+                // that doesn't compress (e.g. HEIC photos).
                 if (len < 0) {
                     len &= 0x7fffffff;
                     if (off + len > raw.length) return null;

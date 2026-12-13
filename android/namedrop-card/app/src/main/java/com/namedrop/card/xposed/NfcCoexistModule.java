@@ -11,40 +11,26 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * LSPosed module: the NFC coexist hook, variant rm-listen (first prototyped as a Frida script).
- * With it, the Pixel emits our ECP annotation AND stays an HCE card at once (PM3: 0/39 -> 37/37
- * SELECTs answered). Runs inside com.google.android.nfc (scope: res/values/xposed.xml).
+ * LSPosed module: the NFC coexist hook. With it the Pixel emits our ECP annotation and stays an HCE
+ * card at the same time. Runs inside com.google.android.nfc (scope: res/values/xposed.xml).
  *
- * Two moves:
  *  1. Java: wrap NativeNfcManager.enableDiscovery(params, restart). If the params carry a tech-A
- *     annotation (only our app sets one), call native doEnableDiscovery with reader mode ON, host
- *     routing forced ON and low-power OFF, instead of the framework's choice.
- *  2. Native (cpp/nd_nfc_hook.cpp): swallow the one NFA_DisableListening() that reader mode makes
- *     inside that call, so listening (the card) stays on.
+ *     annotation (only our app sets one), call native doEnableDiscovery with reader mode on, host
+ *     routing on and low-power off.
+ *  2. Native (cpp/nd_nfc_hook.cpp): swallow the NFA_DisableListening() that reader mode makes
+ *     inside that call, so the card keeps listening.
+ *  3. Listen-only gap: a tech-A reader mode carrying the {@link #GAP} marker becomes discovery with
+ *     polling off (no field, no frame) and host routing on, so an iPhone's reader can poll us.
+ *  4. Observe mode off while armed: Google Wallet keeps re-enabling observe mode as the default
+ *     service, and then the NFCC answers nothing. Every setObserveModeInternal(true, ...) becomes
+ *     (false, ...), and arming turns it off once.
  *
- * OFF unless our engine is running: root/Engine sets debug.namedrop.hook=1 on start and 0 on stop,
- * and every call passes straight through otherwise. If the native half did not load, it never
- * rewrites: Java move 1 alone is the "rm" variant, which is not a card and would be worse than
- * unhooked.
+ * Inactive unless our engine runs: root/Engine sets debug.namedrop.hook=1 on start and 0 on stop.
+ * If the native half didn't load, it never rewrites (move 1 alone would leave no card).
  *
- *  3. The listen-only GAP (2026-11-29 in Frida, ported 2026-11-30): a tech-A reader mode whose
- *     annotation is the marker {@link #GAP} becomes native discovery with polling OFF (no field, no
- *     frame of any kind, the default 6A01CF0000 included) and host routing ON, so an iPhone's reader can
- *     poll us. Without it the app must keep our field up, and "Hold closer to share" comes back.
- *
- *  4. OBSERVE MODE OFF while armed (2026-12-06, always-on). Google Wallet (TapAndPay) keeps the NFCC
- *     in observe mode whenever it is the default service, re-setting it on an alarm every few seconds
- *     (setShouldDefaultToObserveModeForService -> setObserveMode). In observe mode the NFCC answers
- *     nothing, so in the background our card was mute and the iPhone's reader showed "Hold closer to
- *     share"; in the app we are the preferred service and switch it off ourselves. While armed, every
- *     NfcService.setObserveModeInternal(true, ...) becomes (false, ...), and arming turns it off once.
- *     Wallet then answers a terminal without observe mode, as phones did before Android 15.
- *
- * Status goes to logcat tag NDHOOK (root/Engine reads it): "armed", "disarmed", "rewrite ok"
- * (listening kept), "rewrite NO-SUPPRESS" (native half did not fire: treat the hook as failed),
- * "gap n=". The "loaded" and "armed" lines carry {@link #CAPS}: the Engine tells the app the gap is
- * safe only when the module RUNNING in the NFC service says so (after an APK update the service keeps
- * the old module code until it restarts, i.e. until a reboot).
+ * Logs to tag NDHOOK, which root/Engine reads: "armed", "disarmed", "rewrite ok", "rewrite
+ * NO-SUPPRESS" (native half didn't fire: treat as failed), "gap n=". "loaded" and "armed" carry
+ * {@link #CAPS}, since after an APK update the NFC service runs the old module until a reboot.
  */
 public final class NfcCoexistModule implements IXposedHookLoadPackage {
     static final String NFC_PKG = "com.google.android.nfc";
@@ -66,7 +52,7 @@ public final class NfcCoexistModule implements IXposedHookLoadPackage {
     private static long rewrites, noSuppress, gaps, relistens, observeRefused;
     private static Class<?> nfcServiceClass;
 
-    /** At arm: observe mode may already be on (Wallet's last alarm). Off NFC's thread: no lock games. */
+    /** At arm: observe mode may already be on. Done off the NFC thread. */
     private static void observeOffOnce() {
         Class<?> svc = nfcServiceClass;
         if (svc == null) return;
@@ -128,16 +114,10 @@ public final class NfcCoexistModule implements IXposedHookLoadPackage {
     }
 
     /**
-     * Callers that ART compiled with enableDiscovery INLINED never reach the hook: a hook replaces
-     * the method, not the copies already built into its callers. On 2026-12-02 (Frida) this aired
-     * every gap marker as a plain type-A frame, and the iPhone opened Apple Wallet, while the hook
-     * said it was installed. LSPlant has the same limit, so send each call site back to the
-     * interpreter. Call sites from dexdump of NfcNciApexGoogle@372038780 (all invoke-interface
-     * DeviceHost.enableDiscovery); re-check after an NFC module update. The Engine's gap watch
-     * still catches a bypass (HOOK_BYPASSED) if a site is missed.
-     *
-     * XposedBridge.deoptimizeMethod is LSPosed's addition to the legacy API (api:82 lacks it), so
-     * it is reached by reflection.
+     * Callers that ART compiled with enableDiscovery inlined bypass the hook, so send each call site
+     * back to the interpreter. The call sites come from dexdump of NfcNciApexGoogle; re-check after an
+     * NFC module update. The Engine's gap watch still catches a bypass (HOOK_BYPASSED).
+     * XposedBridge.deoptimizeMethod is an LSPosed addition, so it's reached by reflection.
      */
     private static void deoptCallers(ClassLoader cl) {
         Method deopt;
@@ -172,9 +152,7 @@ public final class NfcCoexistModule implements IXposedHookLoadPackage {
         boolean on = nativeEnabled();
         if (on != armed) {
             armed = on;
-            // Counts per run: the Engine waits for THIS run's first "rewrite ok". Static counters
-            // kept from the last run meant a Stop -> Start logged nothing until n=250, and the
-            // Engine gave up (2026-12-02 22:32).
+            // Reset per run: the Engine waits for this run's first "rewrite ok".
             rewrites = noSuppress = gaps = relistens = observeRefused = 0;
             if (on) observeOffOnce();
             log(on ? "armed (debug.namedrop.hook=1), native " + (nativeInstalled() ? "ok" : "NOT hooked") + ", " + CAPS
@@ -188,10 +166,9 @@ public final class NfcCoexistModule implements IXposedHookLoadPackage {
         byte[] ann = (byte[]) XposedHelpers.callMethod(prm, "techAPollingLoopAnnotation");
         if (ann == null || (tech & 1) == 0) return;   // not ours: the framework's own call
         if (java.util.Arrays.equals(ann, GAP)) {
-            // Polling OFF (tech 0, no annotation), low-power OFF, reader mode OFF, host routing ON.
-            // Reader mode is off, so native makes no NFA_DisableListening: nothing to suppress.
-            // NfcService never sees a polling-off request this way, so nothing latches it off
-            // (a flags 0x1000 reader mode would, until a flags-0 call airs the default frame).
+            // Polling off (tech 0, no annotation), low-power off, reader mode off, host routing on. With
+            // reader mode off there's no NFA_DisableListening to suppress, and NfcService never sees a
+            // polling-off request it could latch.
             doEnable.invoke(p.thisObject, 0, false, false, true, null, null, restart);
             p.setResult(null);
             if (++gaps == 1 || gaps % 50 == 0) log("gap n=" + gaps + " (polling off, listening on)");
@@ -199,11 +176,9 @@ public final class NfcCoexistModule implements IXposedHookLoadPackage {
         }
         byte[] extra = (byte[]) XposedHelpers.callMethod(prm, "extraAnnotation");
 
-        // Listening already off (an unhooked reader-mode call got there first, e.g. the app's first
-        // re-arm before the Engine armed us): our rewrite keeps reader mode on, so native would
-        // never turn it back on. A listen-only call first (reader mode OFF re-enables listening),
-        // so the rewrite below sees a reader-mode transition again and its NFA_DisableListening
-        // is the one we swallow.
+        // Listening is already off (an unhooked reader-mode call got there first), and our rewrite keeps
+        // reader mode on, so native would never turn it back on. Do a listen-only call first, so the
+        // rewrite below is a reader-mode transition again and we swallow its NFA_DisableListening.
         if (nativeListenTracked() && nativeListenOff()) {
             doEnable.invoke(p.thisObject, 0, false, false, true, null, null, restart);
             if (++relistens == 1 || relistens % 50 == 0)

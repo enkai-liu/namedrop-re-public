@@ -37,27 +37,16 @@ import tech.kwik.qpack.Decoder;
 import tech.kwik.qpack.Encoder;
 
 /**
- * NameDrop as the SENDER / QUIC client (2026-11-29): connect to the iPhone's own `_asquic`
- * listener and run /Hello, /Ask, /Exchange at it.
+ * NameDrop as the sender / QUIC client: connect to the iPhone's own `_asquic` listener and run
+ * /Hello, /Ask, /Exchange at it.
  *
- * Why. When the Pixel completes SNAP as the READER (SnapReader), the iPhone is the card, and on
- * completion its sharingd does not connect anywhere: "begin listening for incoming AirDrop
- * connection ... Starting AirDrop Near Field Server", a UDP listener on awdl0, announced on our
- * mosey0 link as `<its SNAP key-2 UUID>._asquic._udp.local`
- * (evidence take pixel-post-exchange-silence-20261129, run 6). So the reader connects.
+ * When the Pixel completes SNAP as the reader (SnapReader), the iPhone is the card and doesn't
+ * connect anywhere; it listens, announced on mosey0 as `<its SNAP key-2 UUID>._asquic._udp.local`.
+ * It answers /Hello only if our client certificate carries our SNAP key 1, so we use the
+ * receiver's keystore. Its server cert is an anonymous per-bump leaf, which we don't check.
  *
- * What it needs, measured 2026-08-15 from Linux (evidence take asquic-peer-connect20260815-162054/):
- * that listener completes TLS with anyone who bumped it, but answers /Hello only when the CLIENT
- * certificate carries our SNAP key 1, the same cert our receiver serves. So the keystore is the
- * receiver's. The server cert is the iPhone's anonymous per-bump leaf; we do not check it here.
- *
- * Bodies mirror what a real iPhone sent us as the sender (pixel-NATIVE-receiver-namedrop-COMPLETE-
- * 20261115-221301/*.body.raw): /Hello {id:{id:T}, featureFlags:3, contextType:{unknown:{}}};
- * /Ask {TransferID:{id:T}, TransferType:{exchange:{type:vcf}}, SenderID:<the RECEIVER's listener
- * UUID, upper case>, SenderComputerName, SenderModelName, Items:[], Files:[], ConvertMediaFormats:
- * false}; /Exchange {TransferID, FullName, Handle, VCardData}. Omitted: SenderRecordData (an
- * Apple-signed identity record we cannot make) and IdentityShareInfo. Whether iOS needs them in
- * this direction is exactly what the first run answers.
+ * The bodies mirror what a real iPhone sends as the sender. We omit SenderRecordData (an
+ * Apple-signed record we can't make) and IdentityShareInfo.
  */
 public final class NameDropSender {
 
@@ -86,9 +75,8 @@ public final class NameDropSender {
     }
 
     /**
-     * An unconfirmed connection the iPhone has said NOTHING on for this long is given up and a fresh
-     * one opened. Silence, not slowness: on a lossy mosey0 a healthy handshake can take 2-3 s while
-     * packets keep arriving (18:21:54, 2026-12-06), and a 3 s "not confirmed" timer killed one.
+     * Give up on an unconfirmed connection the iPhone has been silent on for this long, and open a new
+     * one. Silence, not slowness: on a lossy link a healthy handshake can take 2-3 s.
      */
     static volatile long silentMs = 2_500;
     /** ...and one still unconfirmed this long after its connect() returned is given up regardless. */
@@ -157,8 +145,8 @@ public final class NameDropSender {
             step = "/Exchange";
             NSDictionary ex = new NSDictionary();
             ex.put("TransferID", tidDict);
-            // Like an iPhone client: POST /Exchange only once our user has chosen (Consent).
-            // Receive Only = the TransferID alone (what the iPhone sends for it).
+            // Like an iPhone client, POST /Exchange only once our user has chosen (Consent).
+            // Receive Only sends the TransferID alone.
             boolean share = Consent.awaitShare(s -> log.accept("SEND /Exchange: " + s));
             if (share) {
             ex.put("FullName", fullName);
@@ -176,14 +164,12 @@ public final class NameDropSender {
             } else {
                 log.accept("SEND /Exchange WITHOUT our card (Receive Only)");
             }
-            // /Exchange waits on the iPhone user too (seen 2026-12-02: 24.4 s, against 30 s here), so the
-            // same long timeout as /Ask.
+            // /Exchange waits on the iPhone user too, so it gets the same long timeout as /Ask.
             r = c.post("/Exchange", ex, askTimeoutMs);
             o.exchange = r.status;
             log.accept("SEND /Exchange -> " + o.exchange + " (" + r.body.length + " B)");
             NSDictionary d = parse(r.body);
-            // The iPhone's Handle (email or phone, whichever its NameDrop is set to share): the
-            // reference for what our own /Exchange should carry for a phone-only card.
+            // Log the iPhone's Handle for reference.
             if (d != null) log.accept("SEND /Exchange peer Handle " + (d.containsKey("Handle") ? d.get("Handle").toXMLPropertyList().replaceAll("\\s+", " ") : "(none)"));
             if (d != null && d.get("VCardData") instanceof NSData) {
                 o.peerVcard = ((NSData) d.get("VCardData")).bytes();
@@ -200,11 +186,8 @@ public final class NameDropSender {
     }
 
     /**
-     * NFC-initiated AirDrop as the SENDER (2026-11-29): /Hello, then /Ask offering `items`, then
-     * /Upload of their dvzip. The mirror of what a real iPhone ran at our receiver
-     * (evidence take pixel-airdrop-file-receive-20261129, bodies in airdrop-send-bodies-ios/). The
-     * receiving iPhone decides at /Ask (iOS may show Accept/Decline, or take it straight in), so /Ask
-     * gets the long timeout. `scratch` holds the encoded body while it is sent.
+     * NFC-initiated AirDrop as the sender: /Hello, /Ask offering `items`, then /Upload of their dvzip.
+     * The receiving iPhone decides at /Ask, so it gets the long timeout. `scratch` holds the encoded body.
      */
     public static Outcome runFiles(InetAddress peer, int port, String peerUuid, KeyStore ks, char[] pw,
                                    java.util.List<AirDropSend.Item> items, String computerName, java.io.File scratch,
@@ -255,7 +238,7 @@ public final class NameDropSender {
             java.util.List<Map.Entry<String, String>> extra = new ArrayList<>();
             extra.add(new AbstractMap.SimpleEntry<>("transferid", tid));
             extra.add(new AbstractMap.SimpleEntry<>("totalbytes", String.valueOf(total)));
-            // Generous: 30 s plus 20 ms per KB (50 KB/s). The other way, an iPhone sent us 3.7 MB in 1.7 s.
+            // 30 s plus 20 ms per KB (50 KB/s).
             long uploadTimeout = 30_000 + body.length() / 50;
             long t1 = System.nanoTime();
             r = c.postFile("/Upload", "application/x-dvzip", extra, body, uploadTimeout);
@@ -285,18 +268,13 @@ public final class NameDropSender {
     }
 
     /**
-     * Connect and POST /Hello, opening a fresh connection when the current one has stalled.
+     * Connect and POST /Hello, opening a fresh connection when the current one stalls.
      *
-     * Why (2026-12-06 18:08:44, evidence take pixel-sender-handshake-stall-20261206): Kwik's client
-     * connect() returns once WE have sent our Finished, not once the iPhone has seen it. That bump our
-     * Handshake flight never got through mosey0: the iPhone resent its own flight once, then went quiet
-     * (its mDNS kept arriving). We waited 15 s on /Hello; the iPhone sat on "Waiting…". The iPhone itself
-     * recovers from the same thing with a NEW connection (17:31:17 stalled, 17:31:27 completed).
-     *
-     * /Hello goes out at once, as before (it rides 1-RTT as soon as Kwik has the keys); holding it for
-     * HANDSHAKE_DONE cost a round trip on every exchange. The watch runs beside it: an attempt still
-     * unconfirmed after the iPhone has been silent for silentMs (or after unconfirmedCapMs) is closed,
-     * at the Handshake level too (H3.close), and the next one starts, until connectBudgetMs is spent.
+     * Kwik's connect() returns once we've sent our Finished, not once the iPhone has received it. If
+     * that flight is lost, the iPhone goes quiet and sits on "Waiting…"; it recovers from the same
+     * thing itself with a new connection, so we do too. /Hello goes out at once. Alongside it, an
+     * attempt still unconfirmed after silentMs of silence (or unconfirmedCapMs) is closed, also at the
+     * Handshake level (H3.close), and a new one starts, until connectBudgetMs is spent.
      */
     static Hello connectAndHello(InetAddress peer, int port, KeyStore ks, char[] pw, NSDictionary hello,
                                  Consumer<String> log) throws Exception {
@@ -360,9 +338,8 @@ public final class NameDropSender {
     }
 
     /**
-     * `[fe80::…%mosey0]` for a scoped link-local. A RAW `%`: java.net.URI accepts a scope id in an
-     * IPv6 literal, and Kwik hands uri.getHost() to InetAddress verbatim, so the `%25` escape
-     * became an interface named "25lo0" (caught by scripts/test-sender.sh).
+     * `[fe80::…%mosey0]` for a scoped link-local, with a raw `%`: Kwik passes uri.getHost() to
+     * InetAddress as-is, so `%25` would become part of the interface name.
      */
     static String hostPart(InetAddress a) {
         if (a instanceof Inet6Address) {
@@ -397,11 +374,9 @@ public final class NameDropSender {
     }
 
     /**
-     * The smallest HTTP/3 client that does the job, straight on Kwik (Android has no java.net.http,
-     * which Flupke's client API is built on). One control stream with an empty SETTINGS (so QPACK
-     * stays static-table only, no encoder/decoder streams), one bidirectional stream per POST:
-     * HEADERS + DATA + FIN out, HEADERS + DATA in. Peer-initiated streams (the iPhone's control and
-     * QPACK streams) are drained and ignored.
+     * A minimal HTTP/3 client on Kwik (Android has no java.net.http, which Flupke's client needs).
+     * One control stream with empty SETTINGS (so QPACK is static-table only), one bidirectional stream
+     * per POST. The iPhone's own streams are drained and ignored.
      */
     static final class H3 {
         final QuicClientConnection quic;
@@ -424,12 +399,10 @@ public final class NameDropSender {
                     .uri(URI.create("https://" + authority))
                     .applicationProtocol("h3")
                     .noServerCertificateCheck()        // the iPhone's leaf is anonymous and per-bump
-                    .clientCertificate(cert)           // our SNAP key 1 as the CLIENT cert: gate 2
+                    .clientCertificate(cert)  // our SNAP key 1 as the client cert
                     .clientCertificateKey(key)
-                    // ⚠️ Only the groups our Android key-exchange factory provides. Kwik's client offers
-                    // all of them by default, and on the Pixel connect() threw "Unsupported named
-                    // group(s): [secp384r1, secp521r1, x448]" before sending a packet (2026-11-29 14:42:53;
-                    // the desktop test runs Agent15's stock factory and cannot see this).
+                    // Only the groups our Android key-exchange factory provides; Kwik offers all of them by default,
+                    // and connect() throws on the ones we lack.
                     .supportedGroups(java.util.List.of(tech.kwik.agent15.TlsConstants.NamedGroup.x25519,
                             tech.kwik.agent15.TlsConstants.NamedGroup.secp256r1))
                     .connectTimeout(Duration.ofMillis(connectMs))
@@ -464,14 +437,11 @@ public final class NameDropSender {
             List<Map.Entry<String, String>> h = new ArrayList<>();
             h.add(new AbstractMap.SimpleEntry<>(":method", "POST"));
             h.add(new AbstractMap.SimpleEntry<>(":scheme", "https"));
-            // No :authority, like a real iPhone client (the reason flupke-patch exists): a scoped
-            // link-local authority ("[fe80::…%mosey0]:port") is not a valid URI authority, and our own
-            // receiver answered it 500 on the loopback test.
+            // No :authority, like a real iPhone client: a scoped link-local isn't a valid URI authority.
             h.add(new AbstractMap.SimpleEntry<>(":path", path));
             h.add(new AbstractMap.SimpleEntry<>("content-type", "application/octet-stream"));
             h.add(new AbstractMap.SimpleEntry<>("content-length", String.valueOf(body.length)));
-            // ⚠️ compressHeaders returns the buffer UNFLIPPED (position == limit): reading remaining()
-            // sent an empty header block and Flupke answered 500 (scripts/test-sender.sh caught it).
+            // compressHeaders returns the buffer unflipped (position == limit).
             java.nio.ByteBuffer hb = enc.compressHeaders(h);
             byte[] block = java.util.Arrays.copyOf(hb.array(), hb.position());
 
@@ -569,9 +539,8 @@ public final class NameDropSender {
         }
 
         /**
-         * About how long since the iPhone last sent us anything on this connection. Kwik's IdleTimer stamps
-         * lastActionTime on every packet received, and again only on the FIRST send after a receive, so
-         * while the iPhone is silent the stamp stays within a few ms of its last packet. 0 if unreadable.
+         * Roughly how long since the iPhone last sent us anything here. Kwik's IdleTimer stamps
+         * lastActionTime on each received packet (and only the first send after it). 0 if unreadable.
          */
         long msSinceHeard() {
             try {
@@ -589,12 +558,10 @@ public final class NameDropSender {
         }
 
         /**
-         * Kwik sends CONNECTION_CLOSE only at its CURRENT encryption level, which for a client is 1-RTT
-         * as soon as its Finished is out. A server that has not received that Finished may not process
-         * 1-RTT (RFC 9001 §5.7), so the iPhone dropped our close (one 26 B short-header packet,
-         * 18:09:03.523) and stayed on "Waiting…". RFC 9000 §10.2.3: before the handshake is confirmed,
-         * also send it in a Handshake packet, as a transport close with APPLICATION_ERROR (0x0c).
-         * Reflection into Kwik 0.12.1 (kwik-patch/); a failure just skips this extra packet.
+         * Kwik sends CONNECTION_CLOSE only at its current encryption level, which for a client is 1-RTT once
+         * its Finished is out. A server that never got that Finished can't read 1-RTT, so before the
+         * handshake is confirmed we also send it in a Handshake packet (RFC 9000 §10.2.3). Done by
+         * reflection into Kwik 0.12.1; on failure this extra packet is skipped.
          */
         private void closeAtHandshakeLevel() {
             if (!handshakeLevelClose) return;
@@ -611,8 +578,8 @@ public final class NameDropSender {
                         tech.kwik.core.common.EncryptionLevel.class)
                         .invoke(sender, frame, tech.kwik.core.common.EncryptionLevel.Handshake);
                 sender.getClass().getMethod("flush").invoke(sender);
-                // Kwik's close() can run before the sender thread has picked this frame up and drop it
-                // (1 run in 17 of the stall test). Wait, briefly, until the Handshake queue is empty.
+                // Kwik's close() can run before the sender thread picks this frame up. Wait briefly until the
+                // Handshake queue is empty.
                 Object q = java.lang.reflect.Array.get(field(sender, "sendRequestQueue"),
                         tech.kwik.core.common.EncryptionLevel.Handshake.ordinal());
                 java.lang.reflect.Method has = q.getClass().getMethod("hasRequests");
@@ -647,7 +614,7 @@ public final class NameDropSender {
             throw new NoSuchMethodException(name);
         }
 
-        /** Give up on an unconfirmed attempt: no 2 s wait, the iPhone is not answering it anyway. */
+        /** Give up on an unconfirmed attempt without the usual 2 s wait. */
         void abandon() {
             abandonedAtNanos = System.nanoTime();
             closeAtHandshakeLevel();

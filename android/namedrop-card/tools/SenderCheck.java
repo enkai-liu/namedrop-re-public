@@ -11,12 +11,12 @@ import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Desktop check for the Pixel's sender side (2026-11-29), no hardware:
- *  1. MdnsPeerWatch.parse on the iPhone's real `_asquic` announcement captured on mosey0;
- *  2. NameDropSender -> NameDropReceiver over a SCOPED link-local (fe80::1%lo0, like %mosey0), with the
- *     same SNAP keystore the APK ships: /Hello, /Ask, /Exchange, both cards crossing.
- * Not covered (Kwik's server cannot ask for one): that our client certificate is presented. Only the
- * iPhone shows that (/Hello 200 vs silence). Driven by scripts/test-sender.sh.
+ * Desktop check for the Pixel's sender side, no hardware:
+ *  1. MdnsPeerWatch.parse on a real iPhone `_asquic` announcement captured on mosey0;
+ *  2. NameDropSender -> NameDropReceiver over a scoped link-local (fe80::1%lo0, like %mosey0),
+ *     with the SNAP keystore the APK ships: /Hello, /Ask, /Exchange.
+ * Not covered: that our client certificate is presented (Kwik's server can't request one).
+ * Driven by scripts/test-sender.sh.
  */
 public final class SenderCheck {
     static int pass = 0, fail = 0;

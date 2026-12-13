@@ -40,15 +40,11 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 
 /**
- * The product face of the app: one screen to run NameDrop, edit your card, and see the card you got.
+ * The app's main screen: run NameDrop, edit your card, see the card you got. The only glow is the
+ * NameDrop animation (com.namedrop.ui.NameDropView), which starts on a real SNAP bump.
  *
- * One look, iOS's: the home screen stays still, and the only glow is the NameDrop animation
- * ({@code com.namedrop.ui.NameDropView}), which starts on a real SNAP bump. (The Glow and Courier looks
- * were removed 2026-11-30, user.)
- *
- * It owns no NFC or engine lifecycle: MainActivity still does all of that (preferred service, the
- * emitter cycle) and forwards {@link #onEngineEvent}. The probe console is one
- * long-press on the wordmark away.
+ * It owns no NFC or engine lifecycle: MainActivity does that and forwards {@link #onEngineEvent}.
+ * Long-press the wordmark for the probe console.
  */
 public final class HomeScreen extends FrameLayout {
     public interface Host extends IosBump.Source {
@@ -56,7 +52,7 @@ public final class HomeScreen extends FrameLayout {
         String engineState();
         /** A NameDrop bump (SNAP) is in flight. Never true for a plain tag read. */
         boolean iPhoneInSession();
-        /** Card activations so far, any reader, tag reads included (a counter: never misses a short one). */
+        /** Card activations so far, any reader, tag reads included. */
         long cardActivations();
         /** A card activation (any kind) is live right now. */
         boolean cardActive();
@@ -79,10 +75,8 @@ public final class HomeScreen extends FrameLayout {
     }
 
     /**
-     * CONTACTS = NameDrop (the iPhone on its home screen, mutual card exchange). FILES = NFC-initiated
-     * AirDrop: the iPhone has a share sheet up and SENDS (SNAP label com.apple.airdrop.sharesheet, no
-     * prompt on the iPhone; our receiver auto-accepts). The Pixel side runs identically in both, since the
-     * card echoes whichever label the iPhone offers. The mode only sets what the screen expects and shows.
+     * CONTACTS = NameDrop (mutual card exchange). FILES = NFC-initiated AirDrop, with the iPhone's share
+     * sheet up. The Pixel does the same in both; the mode only changes what the screen shows.
      */
     private enum Mode { CONTACTS, FILES }
 
@@ -132,10 +126,7 @@ public final class HomeScreen extends FrameLayout {
 
     // ---- the iOS look (namedrop-ui's NameDropView), driven by IosBump ----
     private IosBump ios;
-    /**
-     * A ready still of the home screen, refreshed about once a second while waiting, so a bump
-     * starts the glow at once instead of after a PixelCopy. Handed to the overlay on a bump.
-     */
+    /** A still of the home screen, refreshed about once a second while waiting, so the glow starts at once. */
     private android.graphics.Bitmap iosStill;
     private long iosStillAt;
     private boolean iosStillPending;
@@ -345,8 +336,7 @@ public final class HomeScreen extends FrameLayout {
         ios.onEngineEvent(tag, detail, kind == Mode.CONTACTS);
         switch (tag) {
             case "PEER":
-                // Files: the iPhone connecting is the start of a send, not a card exchange. Don't
-                // wait for a card (that would fail the take after PEER_TIMEOUT_MS).
+                // Files: the iPhone connecting starts a send, not a card exchange, so don't wait for a card.
                 if (kind == Mode.FILES) break;
                 peerAt = now;
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
@@ -405,8 +395,7 @@ public final class HomeScreen extends FrameLayout {
                 fail("A file arrived but couldn't be saved: " + shorten(detail));
                 break;
             case "HOOK_BYPASSED":
-                // Not a failure: NameDrop still runs, on the slower unhooked timing. It lasts until
-                // a reboot, so the hint stays (across Stop/Start) until a hook comes up again.
+                // Not a failure: NameDrop still runs, on the slower unhooked timing. Lasts until a reboot.
                 hookBypassed = true;
                 break;
             case "HOOK":
@@ -414,8 +403,7 @@ public final class HomeScreen extends FrameLayout {
                 break;
             case "ERROR":
             case "SU_DENIED":
-                // LINK_DOWN is not a failure any more: the Engine re-raises the link itself (render()
-                // shows "Reconnecting…" meanwhile).
+                // LINK_DOWN isn't a failure: the Engine re-raises the link (render() shows "Reconnecting…").
                 fail(tag.equals("SU_DENIED")
                         ? "Grant root to this app in Magisk → Superuser, then try again."
                         : "The engine stopped: " + shorten(detail));
@@ -722,9 +710,8 @@ public final class HomeScreen extends FrameLayout {
     }
 
     /**
-     * A still of the screen for the iOS overlay. PixelCopy, not draw(Canvas): a software Canvas throws on
-     * any RuntimeShader on screen ("Software rendering doesn't support RuntimeShader", the crash on the
-     * first iOS-look bump, 2026-11-25, from the since-removed Glow halo). Falls back to a plain dark frame.
+     * A still of the screen for the iOS overlay. PixelCopy, because a software Canvas throws on any
+     * RuntimeShader. Falls back to a plain dark frame.
      */
     private void captureStill(java.util.function.Consumer<android.graphics.Bitmap> done) {
         captureStill(null, done);
@@ -751,13 +738,12 @@ public final class HomeScreen extends FrameLayout {
 
     /**
      * Drive the overlay from what the card and engine report:
-     *   SNAP starts (boop SELECT / our reader)   -> onBumpStarted (the charge); tag reads: nothing
-     *   redirect (6A88), either role             -> expectHandshakeAt (aim the climb)
-     *   handshake (resume), either role          -> onHandshakeComplete (finish the climb, pop)
-     *   SNAP over with no handshake              -> onBumpFizzled (partial glow, sinks back)
+     *   SNAP starts (boop SELECT / our reader)   -> onBumpStarted; tag reads: nothing
+     *   redirect (6A88), either role             -> expectHandshakeAt
+     *   handshake (resume), either role          -> onHandshakeComplete
+     *   SNAP over with no handshake              -> onBumpFizzled
      *   a new SNAP while it is sinking           -> onBumpContinued
-     *   session closes (handshake done)          -> onHandshakeComplete (the pop + our card)
-     *   PEER (iPhone tapped Share, QUIC is up)    -> onWaiting           (in onEngineEvent)
+     *   PEER (iPhone tapped Share, QUIC is up)   -> onWaiting (in onEngineEvent)
      *   RECEIVED / fail()                        -> onCardReceived / onFailed
      */
     /** The card just saw a new activation (posted from the HCE service): react now, not at the next tick. */
@@ -914,8 +900,8 @@ public final class HomeScreen extends FrameLayout {
                 fFirst.requestFocus();
                 return;
             }
-            // An iPhone keeps our card only if /Exchange names a Handle, which is our email or phone
-            // (NameDropReceiver.ourHandle). With neither it shows success and silently drops the card.
+            // An iPhone keeps our card only if /Exchange names a Handle (our email or phone). Without one it
+            // shows success and silently drops the card.
             if (fPhone.getText().toString().trim().isEmpty() && fEmail.getText().toString().trim().isEmpty()) {
                 showHint(contactHint, "Add a phone number or an email — an iPhone only keeps cards that have one.", fPhone, fEmail);
                 fPhone.requestFocus();

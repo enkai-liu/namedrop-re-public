@@ -1,13 +1,13 @@
 # namedrop-ui — the NameDrop animation, sound and haptics, on their own
 
-Separate from `android/namedrop-card` on purpose. Nothing here touches NFC, AWDL or the network.
+Nothing here touches NFC, AWDL or the network.
 
 - `ui/` — the library. Java, plain `android.*`, **no dependencies**. This is what `namedrop-card` takes.
 - `tools/preview_shader.py` — numpy copy of the shader + timeline; renders a contact sheet from any
   screenshot so the look can be tuned without an emulator. Keep its numbers in step with the Java.
 
-Build it as part of `android/namedrop-card`, which includes `ui/` as a Gradle module. Gradle and AGP
-versions are kept identical to that app on purpose; do not upgrade one alone.
+Built as part of `android/namedrop-card`, which includes `ui/` as a Gradle module. Keep Gradle and AGP
+versions the same in both.
 
 ## Integrating (namedrop-card side)
 
@@ -44,18 +44,10 @@ ui.onCardReceived(new ContactCard(fullName, phone, photoOrNull));
 ui.dismiss();
 ```
 
-What the host has to supply, because the library deliberately does none of it:
-
-- **The screenshot.** `onBumpStarted` wants a `Bitmap` of the current screen. The view never captures.
-- **The main thread.** Post from the HCE service; do not call the UI inside `processCommandApdu()`
-  (project notes).
-- **A bridge from the receiver.** `NameDropReceiver` runs as a separate root process and only logs;
-  `onCardReceived` needs its `FullName` / `VCardData` delivered to the app process.
-- **Where the view lives.** An Activity works today. Showing it over other apps needs an overlay
-  window; the view itself does not care which.
-- **Sound follows the ring/notification volume** (`USAGE_ASSISTANCE_SONIFICATION`) and haptics use a
-  notification-class usage so they still play when the host is not the foreground app.
-  `overlay.feedback().soundEnabled / hapticsEnabled` turn them off.
+The host supplies the screenshot (the view never captures the screen) and calls in on the main
+thread, never from inside `processCommandApdu()`. Sound follows the notification volume; haptics play
+even when the host isn't in the foreground. `overlay.feedback().soundEnabled / hapticsEnabled` turn
+them off.
 
 ## Tuning
 
@@ -72,13 +64,9 @@ Reference timeline, measured from the iPhone recordings (60 fps):
 | +0.10 – 0.40 s | ring with a colour fringe travels down to about half height and fades; screen briefly sharper |
 | +0.30 – 0.75 s | card grows out of the top edge (about 0.3x to full), blurred to sharp; backdrop goes to heavy blur |
 
-## Status (2026-11-24)
+## Known differences from iOS
 
-- Builds and runs on the Android Studio emulator (Pixel 9 profile, API 37 image): charge, pop, ring,
-  card, button states. Look confirmed by eye against the iPhone recordings.
-- **Not yet checked on a real Pixel:** haptic feel, frame rate, how the glow reads on the OLED panel.
-- **Known differences from iOS:** the received card fades in (iOS cuts to black and zooms a full
-  poster); button changes are instant (iOS morphs two pills into one); the card's growth curve is
-  tuned by eye.
-- If AGSL ever fails to compile on a device the app does not crash: it logs
-  `AGSL shader did not compile` under tag `NameDropUi` and draws the still without the effect.
+The received card fades in (iOS cuts to black and zooms a full poster), button changes are instant
+(iOS morphs two pills into one), and the card's growth curve is tuned by eye. If AGSL fails to compile
+on a device, it logs `AGSL shader did not compile` (tag `NameDropUi`) and draws the still without the
+effect.

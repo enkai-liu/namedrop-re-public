@@ -9,13 +9,11 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
- * A scripted stand-in for the NFC + engine stack, for previewing the home screen's animations
- * on a device with no NFC (the emulator). MainActivity uses it only when there is no
- * NfcAdapter, so it never runs on the Pixel.
+ * A scripted stand-in for the NFC + engine stack, to preview the home screen's animations on a
+ * device without NFC (the emulator). Never used on the Pixel.
  *
- * While engaged it loops: STARTING, then READY with an ECP burst every 2.5 s (the real
- * CYCLE 500/2000 cadence), an iPhone session, PEER, then RECEIVED or ERROR. Outcomes cycle
- * success, success, failure so every state shows up.
+ * While engaged it loops: STARTING, READY with an ECP burst every 2.5 s, an iPhone session, PEER,
+ * then RECEIVED or ERROR (success, success, failure).
  */
 public final class DemoHost implements HomeScreen.Host {
     private static final long BURST_MS = 2500;

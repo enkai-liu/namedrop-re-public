@@ -1,18 +1,9 @@
 #!/usr/bin/env python3
 """Serve HTTP/3 on the `_asquic._udp` port the bump routes to.
 
-Why this exists: evidence take asquic-quic-connect-20260814. After the NFC handshake the iPhone
-resolves `<bonjourListenerUUID>._asquic._udp.local` and opens QUIC to it -- 548 Initial/CRYPTO
-packets in one take, many distinct connections, all retried. Our kernel ICMP-rejected every one
-because nothing listens there. `_airdrop._tcp` + HTTPS is the legacy path; that is why every prior
-take stalled after `/Discover` waiting for an `/Ask` on a transport the bump does not use.
-
-Read straight off those CRYPTO frames (no guessing): **ALPN `h3`, QUIC v1 (0x00000001), TLS 1.3,
-and NO SNI** -- so there is no hostname for the client to match against our certificate.
-
-It answers the NameDrop sequence -- /Hello, /Ask, /Exchange -- and logs method, path, every
-header and a summary of the body of each request. An unknown path is logged loudly and 404'd
-rather than guessed at.
+After the NFC handshake the iPhone resolves `<bonjourListenerUUID>._asquic._udp.local` and opens
+QUIC to it: ALPN `h3`, QUIC v1, TLS 1.3, no SNI. This answers /Hello, /Ask, /Exchange and logs
+each request. Unknown paths are logged and get a 404.
 """
 import argparse
 import asyncio
@@ -27,10 +18,7 @@ from aioquic.h3.events import DataReceived, HeadersReceived
 from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.events import ConnectionTerminated, HandshakeCompleted, ProtocolNegotiated
 
-# iOS's AirDrop HTTP/3 request omits the :authority pseudo-header, which aioquic's RFC-9114
-# validator rejects with H3_MESSAGE_ERROR (270) -- closing the connection right after the TLS
-# handshake succeeds, which on the phone reads as "Waiting". We are reverse-engineering a real
-# client, not enforcing the spec on it, so relax the requirement to just :method.
+# iOS's request omits :authority, which aioquic rejects with H3_MESSAGE_ERROR. Require only :method.
 import aioquic.h3.connection as _h3c
 
 
@@ -81,10 +69,8 @@ def _load_our_card(path):
 
 
 def _our_listener_uuid():
-    """The bonjourListenerUUID we serve over NFC, read from the identity the applet was built from.
-
-    Must never be hardcoded: it rotates, and a stale copy here would answer /Hello with an identity
-    that no longer matches the one the bump committed.
+    """The bonjourListenerUUID we serve over NFC, from the identity the applet was built from. Never
+    hardcode it: it changes.
     """
     path = os.path.join(REPO, "scratchpad", "snap-identity.json")
     try:
@@ -177,14 +163,8 @@ class AirDropH3(QuicConnectionProtocol):
         self._http.send_data(stream_id, payload, end_stream=True)
         self.transmit()
 
-        # A completed /Exchange ends the session -- so END IT. Nothing here ever closed the QUIC
-        # connection: we answered 200, ended the stream, and left the connection dangling until
-        # idle timeout. Measured 2026-08-14 (evidence take pm3-dedup-arm{A,B}-*): bump 1 completes
-        # the full exchange, bump 2 stalls at "Waiting" having sent ZERO packets -- iOS does not
-        # even try, because as far as sharingd is concerned the boop session is still open. An
-        # AirDrop off/on toggle (which tears that state down) restores it, same identity, and that
-        # is what the "iOS dedups on the listener UUID" reading actually was. Close cleanly, after
-        # a beat so the 200 is on the wire and acked first.
+        # A completed /Exchange ends the session, so close the connection (after a short delay so the 200
+        # is sent and acked). Left open, iOS considers the session ongoing and won't start another.
         if path.rstrip("/").lower().endswith("exchange"):
             asyncio.get_running_loop().call_later(EXCHANGE_CLOSE_DELAY, self._close_session)
 
@@ -198,16 +178,11 @@ class AirDropH3(QuicConnectionProtocol):
         """Answer /Hello, /Ask and /Exchange. Unknown paths are 404'd and logged, not guessed."""
         p = path.rstrip("/").lower()
         if p.endswith("hello"):
-            # AirDrop-over-QUIC opens with POST /Hello:
+            # AirDrop over QUIC opens with POST /Hello:
             #   { "id": {"id": <per-conn UUID>}, "featureFlags": 3, "contextType": {"unknown": {}} }
-            # First RE attempt: echo the same shape back with our own id, 200. If the iPhone
-            # proceeds to a next request, that reveals the next step; if it errors, the shape is
-            # wrong and the error tells us how.
+            # Answer with the same shape and our own id.
             log.info("  *** /Hello OVER QUIC -- answering to advance the handshake ***")
-            # Read the identity; do NOT hardcode it. This line used to be a literal
-            # C3D12677-... -- our listener UUID as of 2026-08-14, stale within a day of being
-            # written, and the third instance of that trap in this repo (see
-            # evidence take asquic-h3-client-loopback-20260814).
+            # Read the identity, never hardcode it.
             our_id = _our_listener_uuid()
             try:
                 req = plistlib.loads(body) if body else {}
@@ -220,10 +195,8 @@ class AirDropH3(QuicConnectionProtocol):
             }
             return 200, _plist(resp), b"application/octet-stream"
         if p.endswith("exchange"):
-            # THE payload step of NameDrop: the iPhone POSTs its contact card here as VCardData,
-            # alongside FullName / Handle / IdentityShareInfo. Save the received card, then answer
-            # 200 with OUR card in the same shape (NameDrop is a mutual exchange, so the iPhone
-            # expects the peer's card back).
+            # The iPhone POSTs its contact card here as VCardData, with FullName / Handle / IdentityShareInfo.
+            # Save it and answer 200 with our card in the same shape.
             try:
                 req = plistlib.loads(body)
             except Exception:

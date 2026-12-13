@@ -1,5 +1,5 @@
 #!/bin/sh
-# Loopback test of the Pixel's SENDER side (2026-11-29), on the Mac, no hardware: MdnsPeerWatch on
+# Loopback test of the Pixel's sender side, on the Mac, no hardware: MdnsPeerWatch on
 # the iPhone's captured _asquic announcement, then NameDropSender -> NameDropReceiver over a scoped
 # link-local (fe80::1%lo0) with the APK's SNAP keystore. See tools/SenderCheck.java.
 set -e
@@ -7,9 +7,8 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 HP="$REPO/android/namedrop-card"
 JAVA_HOME="${JAVA_HOME:-/Applications/Android Studio.app/Contents/jbr/Contents/Home}"
 TRIALS="${TRIALS:-10}"
-# One-way delay, uniform, ms. 5-450 drives Kwik to srtt ~400, rttvar ~200 (PTO > 1 s), near the
-# 2026-11-15 mosey0 take (srtt 258, rttvar 220). 10-250 gives PTO ~0.6-0.9 s, and the old fixed
-# close then survives a lost reply, so it does not reproduce the bug.
+# One-way delay, uniform, ms. 5-450 drives Kwik's PTO over 1 s, as on a real mosey0 link; with a
+# smaller range a lost reply is resent in time and the bug doesn't reproduce.
 DMIN="${DMIN:-5}"
 DMAX="${DMAX:-450}"
 SEED="${SEED:-1}"

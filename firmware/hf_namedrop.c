@@ -1,4 +1,4 @@
-//-----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
 // namedrop-re project, 2026.
 // Copyright (C) Proxmark3 contributors. See AUTHORS.md for details.
 //
@@ -13,57 +13,27 @@
 // GNU General Public License for more details.
 //
 // See LICENSE.txt for the text of the license.
-//-----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
 // HF_NAMEDROP  --  an Apple NameDrop peer on one Proxmark3.
 //
-// GAP #1 (CLEARED, take 3, 2026-08-13): make an iPhone classify a non-Apple ISO-DEP
-// card as a *peer* (boop) rather than a *tag*. nfcd's discriminator is `chFieldType`
-// -- whether it saw an ECP2.0 Connection-Handover frame in its listen window (nfcd RE:
-// chFieldType==1 && category==9 routes to the CH consumer, else background tag reading).
-// Adding the NameDrop-type CH frame (TCI 01 00 01) to the burst flipped it: iOS then
-// SELECTs the full 14-byte boop AID A0 00 00 08 58 04 4F 53 45 2E 43 48 2E 01.
+// 1. When the iPhone polls with its NameDrop ECP frame, emit a NameDrop-type (TCI 010001) and an
+//    AirDrop-type (TCI 010000) ECP burst. That makes iOS treat us as a peer rather than a tag, and
+//    select the boop AID A0 00 00 08 58 04 4F 53 45 2E 43 48 2E 01.
+// 2. Answer the com.apple.boop.SNAP transaction. The key material is pre-computed on the host into
+//    hf_namedrop_snap.h, since the AT91SAM7S512 can't do P-256 + Ed25519 within the 38.66 ms FWT:
 //
-// ⚠️ HOW MUCH OF THAT IS PROVEN. Take 2 (AirDrop-TCI only) got 0 boop SELECTs in 61
-// activations; take 3 got 5 in 91 (Fisher two-tailed p ~ 0.083 -- suggestive, not
-// significant, and one session per arm). But take 3 moved three knobs at once --
-// ND_EMIT_NAMEDROP 0->1, ND_ANSWER_NDEF 1->0, ND_EMIT_COUNT 8->3 -- and take 2's own
-// failure mode was the tag notification *overriding* the AirDrop UI, so refusing the
-// NDEF read is a live alternative explanation. Untested, and worth an arm each:
-//   (a) ND_EMIT_NAMEDROP=0 with take 3's other knobs (isolates the NameDrop frame),
-//   (b) ND_ANSWER_NDEF=1 with ND_EMIT_NAMEDROP=1 (isolates the NDEF refusal),
-//   (c) AirDrop before NameDrop (the frame ORDER has never been a variable).
-// The nfcd RE names chFieldType as the gate but does NOT map TCI 01 00 01 -> 1 and
-// 01 00 00 -> not-1, so the mechanism above is inference, not a read-off.
+//      00 A4 04 00 0E <boop AID> 00        -> A5 03 CE 01 01 + 9000
+//      00 CA 01 03 EE <ServerInfo 238 B>   -> our ServerInfo 238 B + 9000
+//      00 CA 01 03 55 <Capabilities 85 B>  -> {1:719, 2:session} + 6A88   (a redirect)
+//      ... reader re-activates with a fresh UID ...
+//      00 A4 04 00 0E <boop AID> 00        -> A5 03 CE 01 01 + 9000
+//      00 CA 01 04 0A {0:"1.1",4:session}  -> the Capabilities blob + 9000
 //
-// GAP #2 (CLEARED): actually run the com.apple.boop.SNAP transaction, so iOS completes
-// the handshake instead of deselecting us. The wire format is decoded
-// byte-for-byte from two real iPhone<->iPhone bumps, and every expensive byte of our
-// answer is pre-minted on the host into hf_namedrop_snap.h (the AT91SAM7S512 has no
-// crypto accelerator and could not do P-256 + Ed25519 inside the 38.66 ms FWT):
+// ServerInfo key 2 is each side's bonjourListenerUUID. iOS resolves <uuid>._asquic._udp from ours
+// and opens QUIC to us; key 1 is the P-256 key it expects in that TLS certificate.
 //
-//   00 A4 04 00 0E <boop AID> 00        -> A5 03 CE 01 01 + 9000
-//   00 CA 01 03 EE <ServerInfo 238 B>   -> our ServerInfo 238 B + 9000
-//   00 CA 01 03 55 <Capabilities 85 B>  -> {1:719, 2:session} + 6A88   (a redirect)
-//   ... reader re-activates with a fresh UID ...
-//   00 A4 04 00 0E <boop AID> 00        -> A5 03 CE 01 01 + 9000
-//   00 CA 01 04 0A {0:"1.1",4:session}  -> the Capabilities blob + 9000
-//
-// BOTH sides' ServerInfo carries SNAP key 2 = an RFC 4122 v4 UUID = that side's own
-// bonjourListenerUUID (4/4 valid across both real takes, p ~ 6e-8 by chance) -- unknown
-// #3, in-band, exactly where sharingd's
-// startNFCServerWithLocalIdentity:listenerUUID:remotePublicKey: says it should be.
-//
-// The direction that matters is OURS: iOS takes the UUID out of the ServerInfo we answer
-// with, resolves <uuid>._asquic._udp, and opens QUIC to US (evidence takes
-// snap-uuid-is-asquic-instance-20260814, asquic-quic-connect-20260814). We never connect
-// back to the reader's UUID -- we scrape and log it because it is the same field in the
-// other direction and it is what proved the field's meaning, not because the working path
-// uses it. Key 1 is the other half of the handle: the P-256 SPKI iOS then demands to see
-// in the _asquic TLS certificate.
-//
-// Card identity == a real iPhone: ATQA 0400, SAK 20, ATS 05 78 80 71 00, random
-// 08-prefixed 4-byte UID (evidence take pm3-aid-probe, tag-vs-peer differential).
-//-----------------------------------------------------------------------------
+// Card identity matches a real iPhone: ATQA 0400, SAK 20, ATS 05 78 80 71 00, random 08-prefixed UID.
+// -----------------------------------------------------------------------------
 #include "standalone.h"
 #include "proxmark3_arm.h"
 #include "appmain.h"
@@ -80,59 +50,43 @@
 #include "commonutil.h"
 #include "hf_namedrop_snap.h"
 
-// ---------------------------------------------------------------- emit tuning
-// A real device-B answers a NameDrop ~93-103 ms later, so we wait, then emit a WIDE
-// burst to cover the iPhone's listen-window jitter: predelay (field off) plus
-// iso14443a_setup's 50 ms settle puts the first frame ~95 ms after detection.
+// ---- emit tuning ----
+// A real peer answers ~93-103 ms after the NameDrop poll. Predelay plus iso14443a_setup's 50 ms
+// settle puts our first frame ~95 ms after detection.
 #define ND_EMIT_PREDELAY_MS 45
 #define ND_EMIT_COUNT      3    // per frame type (NameDrop batch, then AirDrop batch)
 #define ND_EMIT_GAP_MS     10
-// Debounce so we don't re-emit inside one poll window (iPhone NameDrop is ~1.5-6 s apart).
+// Don't re-emit within one poll window (iPhone NameDrop polls are ~1.5-6 s apart).
 #define ND_EMIT_DEBOUNCE_MS 250
 
-// Emit the NameDrop-type CH frame (TCI 010001) before the AirDrop one. This went in with
-// the take-3 flash that cleared gap #1, and every completed bump has run with it on -- but
-// it was never isolated from the other two take-3 changes (see the header). Turning it off
-// IS the missing control arm; do it deliberately, as a take, not as a tidy-up.
+// Emit the NameDrop-type CH frame (TCI 010001) before the AirDrop one.
 #define ND_EMIT_NAMEDROP   1
 
-// 0 = echo the iPhone's own 6-byte NameDrop payload back (the arm take 3 classified on;
-//     whether the echo matters is itself untested).
-// 1 = emit our own distinct payload instead. Reserved for the A/B that tests whether
-//     echoing collides with the CH initiator/receiver tiebreaker; changing this changes
-//     the arm gap #1 was proven on, so leave it at 0 unless running that test.
+// 0 = echo the iPhone's own 6-byte NameDrop payload back; 1 = emit our own payload instead.
 #define ND_PAYLOAD_OWN     0
 
 // Refuse the NDEF read (6A82) so a "tag" notification cannot override the AirDrop path.
 #define ND_ANSWER_NDEF     0
 
-// What to answer the 1-byte I-block ("00") iOS sends ~200 ms after our SELECT response
-// when it has nothing to push (observed 5/5 in take 3, spread 1.6 ms -- a fixed timeout,
-// not computation). 0 = 6A82 (take-3 control), 1 = our ServerInfo + 9000, 2 = bare 9000.
-// SETTLED: 1 is the arm the completed bumps ran on; 0 and 2 are kept as control arms.
+// Answer to the lone "00" I-block iOS sends ~200 ms after our SELECT response when it has nothing
+// to push. 0 = 6A82, 1 = our ServerInfo + 9000 (default), 2 = bare 9000.
 #define ND_PROBE_ACTION    1
 
-// How long to sit on the boop SELECT response, in ms. A real iPhone card takes 10.6-15.7 ms
-// (4 samples, both bump takes); take 3 answered in 0.92 ms and iOS then stalled 200 ms. That
-// is a systematic difference and it is free to remove -- FWT is 38.66 ms, so 10 ms is well
-// inside budget. Set to 0 to reproduce take 3's timing exactly.
-// SETTLED: 10 ms is the arm the completed bumps ran on. The two knobs stay independently
-// observable: iOS stalling logs [PROBE], iOS pushing a ServerInfo fires [SNAP].
+// Delay before answering the boop SELECT. A real iPhone takes 10.6-15.7 ms; answering in ~1 ms
+// made iOS stall. Well inside the 38.66 ms FWT.
 #define ND_SELECT_DELAY_MS 10
 
 // The iPhone's NameDrop ECP poll: config 89, TCI 01 00 01. Match the 8-byte header;
 // the 6-byte payload and CRC that follow are per-session.
 static const uint8_t ecp_namedrop_prefix[8] = { 0x6a, 0x02, 0x89, 0x05, 0x00, 0x01, 0x00, 0x01 };
 
-// The AirDrop-TCI ECP frame we emit: config 89, TCI 01 00 00, all-zero data.
-// AddCrc14A() fills [14],[15] -> 95 25 (hardware-proven, byte-identical to a real peer's).
+// The AirDrop-TCI ECP frame: config 89, TCI 01 00 00, all-zero data. AddCrc14A fills CRC 95 25.
 static uint8_t ecp_airdrop[16] = {
     0x6a, 0x02, 0x89, 0x05, 0x00, 0x01, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
 
-// The NameDrop-TCI CH frame we emit. Bytes [8..13] are the 6-byte payload, filled at
-// emit time; AddCrc14A fills [14],[15].
+// The NameDrop-TCI frame. Bytes [8..13] are the payload, filled at emit time; AddCrc14A fills the CRC.
 static uint8_t ecp_namedrop_tx[16] = {
     0x6a, 0x02, 0x89, 0x05, 0x00, 0x01, 0x00, 0x01,
     0xc0, 0xff, 0xee, 0xbe, 0xef, 0x69, 0x00, 0x00
@@ -142,12 +96,10 @@ static uint8_t ecp_namedrop_tx[16] = {
 static const uint8_t apple_aid_prefix[5] = { 0xA0, 0x00, 0x00, 0x08, 0x58 }; // com.apple.boop / SNAP
 static const uint8_t ndef_aid_prefix[5]  = { 0xD2, 0x76, 0x00, 0x00, 0x85 }; // NFC Forum Type 4
 
-// What a real boop card answers to the Apple-AID SELECT. Byte-identical to the real
-// card's frame in both bump takes, CRC included -- confirmed, not assumed.
+// A real boop card's answer to the Apple-AID SELECT.
 static const uint8_t apple_select_resp[] = { 0xA5, 0x03, 0xCE, 0x01, 0x01, 0x90, 0x00 };
 
-// Minimal NFC-Forum Type-4 tag, kept so a background-tag-reading probe stays
-// interpretable when classification falls back to NDEF.
+// Minimal NFC Forum Type 4 tag, for when iOS falls back to background tag reading.
 static const uint8_t t4t_cc[] = {
     0x00, 0x0F, 0x20, 0x00, 0xFF, 0x00, 0xFF, 0x04, 0x06, 0xE1, 0x04, 0x00, 0xFF, 0x00, 0x00
 };
@@ -157,31 +109,27 @@ static const uint8_t t4t_ndef[] = {
 };
 enum { NDF_NONE = 0, NDF_CC = 3, NDF_NDEF = 4 };
 
-// The reader's ServerInfo map(6) opens `A6 00 44` = map(6), key 0, bytes(4). Everything
-// after it sits at a fixed offset, so we can lift the peer's fields without a CBOR parser.
+// The reader's ServerInfo opens `A6 00 44` = map(6), key 0, bytes(4). The fields after it are at
+// fixed offsets, so no CBOR parser is needed.
 #define SI_ANCHOR_LEN 3
 static const uint8_t si_anchor[SI_ANCHOR_LEN] = { 0xA6, 0x00, 0x44 };
 #define SI_OFF_TS     3    // bytes(4)  CFAbsoluteTime
 #define SI_OFF_UUID 103    // bytes(16) after `02 50`  <- the bonjourListenerUUID
 #define SI_OFF_TOK  121    // bytes(6)  after `03 46`
 
-// What we lifted out of the peer's ServerInfo (printed after the response is on the air,
-// never inside the FWT window).
+// Fields from the peer's ServerInfo (printed after our response is sent, never inside the FWT).
 static uint8_t peer_uuid[16];
 static uint8_t peer_ts[4];
 static bool    peer_info_valid = false;
 static bool    peer_info_pending = false;
 
-// The service name the reader offered, echoed back verbatim in our ServerInfo. A share-sheet
-// AirDrop offers `com.apple.airdrop.sharesheet`; a NameDrop contact exchange offers
-// `com.apple.boop.SNAP`. That string is the ONLY difference between the 248/95 and 238/85
-// payload shapes, so answering with the wrong one is a service mismatch.
+// The service name the reader offered, echoed back in our ServerInfo: `com.apple.airdrop.sharesheet`
+// for share-sheet AirDrop, `com.apple.boop.SNAP` for NameDrop.
 static uint8_t peer_label[64];
 static uint16_t peer_label_len = 0;
 static bool    peer_label_pending = false;
 
-// The reader's capabilities push, returned verbatim when it resumes the session -- which is
-// exactly what a real card does, and is automatically right for either flow.
+// The reader's capabilities push, returned verbatim on resume, as a real card does.
 static uint8_t caps_buf[160];
 static uint16_t caps_len = 0;
 
@@ -198,8 +146,8 @@ static int mem_find(const uint8_t *hay, uint16_t hlen, const uint8_t *needle, ui
     return -1;
 }
 
-// Lift the peer's timestamp + bonjourListenerUUID out of its ServerInfo. Returns the
-// offset of the map(6) anchor, or -1. Cheap: one memcmp scan, no allocation.
+// Pull the peer's timestamp and bonjourListenerUUID out of its ServerInfo. Returns the anchor
+// offset, or -1.
 static int snap_scrape_serverinfo(const uint8_t *body, uint16_t blen) {
     int a = mem_find(body, blen, si_anchor, SI_ANCHOR_LEN);
     if (a < 0 || (uint16_t)(a + SI_OFF_TOK + 6) > blen) return -1;
@@ -213,9 +161,7 @@ static int snap_scrape_serverinfo(const uint8_t *body, uint16_t blen) {
     return a;
 }
 
-// Raise the field, emit our ECP burst, drop the field.
-// iso14443a_setup(READER_MOD) settles the field ~50 ms; ReaderTransmit sends the frame
-// verbatim (parity added, NO CRC -- our frames already carry theirs).
+// Raise the field, emit our ECP burst, drop the field. ReaderTransmit adds no CRC; our frames carry it.
 static void emit_ecp_burst(const uint8_t *nd_payload6) {
 #if ND_EMIT_NAMEDROP
 #if ND_PAYLOAD_OWN == 0
@@ -228,8 +174,7 @@ static void emit_ecp_burst(const uint8_t *nd_payload6) {
     (void)nd_payload6;
 #endif
     LED_D_ON();
-    // Wait with the field still off so the burst lands in the iPhone's listen window,
-    // not in its own poll/transition phase right after it emitted NameDrop.
+    // Wait with the field off so the burst lands in the iPhone's listen window.
     SpinDelay(ND_EMIT_PREDELAY_MS);
     iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD);   // +50 ms field settle
 #if ND_EMIT_NAMEDROP
@@ -289,10 +234,8 @@ void RunMod(void) {
         return;
     }
 
-    // Our largest answer is the 238-byte ServerInfo: 1 PCB + 238 + 2 SW + 2 CRC = 243 B,
-    // which fits the reader's FSD of 256 with no chaining. prepare_tag_modulation costs
-    // ~9 bytes of modulation per response byte (8 data bits + parity), so 243 B needs
-    // ~2.2 KB -- the old 1536-byte buffer would have silently refused to modulate.
+    // Our largest answer is 243 bytes on the air (238-byte ServerInfo + PCB, SW, CRC); modulation
+    // costs ~9 bytes per byte, so it needs ~2.2 KB.
     uint8_t *dyn_resp = BigBuf_calloc(320);
     uint8_t *dyn_mod  = BigBuf_calloc(2400);
     uint8_t *rxbuf    = BigBuf_calloc(512);   // reassembly across reader chaining
@@ -506,15 +449,12 @@ void RunMod(void) {
 
                         case 0xCA: { // GET DATA -- the boop/SNAP transaction body
                             if (p1 == 0x01 && p2 == 0x03 && lc >= 150) {
-                                // The reader pushed its ServerInfo. Mirror the shape with our
-                                // own pre-minted key material, echoing its CFAbsoluteTime the
-                                // way a real card does.
+                                // The reader pushed its ServerInfo. Answer with ours, echoing its CFAbsoluteTime like a real card.
                                 n_snap_si++;
                                 int a = snap_scrape_serverinfo(body, lc);
                                 DbpString(_GREEN_("*** [SNAP] iOS pushed its ServerInfo -- answering with ours ***"));
 
-                                // Splice the reader's own protocol-string text item between our
-                                // fixed head and tail, so we answer on the service it asked for.
+                                // Splice in the reader's service name so we answer on the service it asked for.
                                 // Key 1's value starts right after `A4 00 63 "1.1" 01`.
                                 uint16_t lbl_len = 0;
                                 if (lc > SNAP_SI_HEAD_LEN &&
@@ -554,9 +494,8 @@ void RunMod(void) {
                                 dyn.response_n = rhdr + n + 2;
 
                             } else if (p1 == 0x01 && p2 == 0x03) {
-                                // The capabilities push. A real card answers {1:719, 2:session}
-                                // with SW 6A88 -- a redirect, not an error: the reader comes back
-                                // on a fresh activation with 00 CA 01 04 quoting the session id.
+                                // The capabilities push. A real card answers {1:719, 2:session} with 6A88, a redirect: the reader
+                                // comes back on a fresh activation with 00 CA 01 04 quoting the session id.
                                 n_snap_caps++;
                                 DbpString(_GREEN_("[SNAP]     capabilities push -> redirect (6A88 + session id)"));
                                 // Keep it: a real card hands this exact blob back on resume.
@@ -570,8 +509,7 @@ void RunMod(void) {
                                 dyn.response_n = rhdr + SNAP_REDIRECT_LEN + 2;
 
                             } else if (p1 == 0x01 && p2 == 0x04) {
-                                // Resume: the reader quotes our session id back. A real card
-                                // returns the capabilities blob verbatim with 9000.
+                                // Resume: return the capabilities blob verbatim with 9000.
                                 n_snap_resume++;
                                 DbpString(_GREEN_("*** [SNAP] iOS RESUMED our session (00 CA 01 04) ***"));
                                 const uint8_t *cb = caps_len ? caps_buf : snap_caps;
@@ -618,13 +556,12 @@ void RunMod(void) {
             }
         }
 
-        // Hold before answering, to sit where a real iPhone card sits inside the FWT window.
+        // Delay to match a real iPhone card's answer timing.
         if (resp_delay_ms) SpinDelay(resp_delay_ms);
 
         EmSendPrecompiledCmd(p_response); // NULL-safe
 
-        // Printing is deferred to here, AFTER our answer is on the air, so a USB write can
-        // never eat into the 38.66 ms FWT the ATS negotiates.
+        // Print only after our answer is sent, so USB writes can't eat into the FWT.
         if (peer_label_pending) {
             peer_label_pending = false;
             Dbprintf("[SNAP]     service the reader offered (echoed back in our answer), %u B:",

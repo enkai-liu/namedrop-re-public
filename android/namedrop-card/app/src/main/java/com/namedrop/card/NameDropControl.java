@@ -14,15 +14,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
 /**
- * "Engage NameDrop" from inside the app: owns the root engine process (root/Engine.java, started
- * through Magisk `su`) and arms the NFC card.
+ * "Engage NameDrop" from inside the app: runs the root engine (root/Engine.java, through Magisk
+ * `su`) and arms the NFC card.
  *
- * Engage = card armed (CYCLE 500/2000, rotating payload, NDEF refused — the configuration that
- * completed every Pixel exchange) + the engine: mosey0 up, routed, receiver on, `_asquic`
- * announced. Disengage = `stop` to the engine, card back to OFF.
+ * Engage = card armed (CYCLE, rotating payload, NDEF refused) + the engine: mosey0 up, routed,
+ * receiver on, `_asquic` announced. Disengage = `stop` to the engine, card back to OFF.
  *
- * ⚠️ Magisk v31.1 has NO root prompt. The app's uid needs a grant in Magisk → Superuser, or `su`
- * answers "Permission denied" and the engine never starts (reported as SU_DENIED).
+ * Magisk v31.1 shows no root prompt: grant the app in Magisk → Superuser, or `su` is denied and
+ * the engine never starts (SU_DENIED).
  */
 final class NameDropControl {
     interface Listener {
@@ -33,24 +32,17 @@ final class NameDropControl {
     /** Wall time of the engine's last PEER line; NameDropHceService reads it to flag a STALL. */
     static volatile long lastPeerMs = 0;
 
-    /** Emitter timing while the hook is live; unhooked stays 500/2000 (the measured knee). */
+    /** Emitter timing while the hook is live; unhooked stays 500/2000. */
     // Hooked: ON = the frame burst (the card answers during it too); OFF = the listen-only gap, the
-    // iPhone's only window to poll us as a reader. 300 ms since 2026-11-29 (gap A/B, iPhone nfcd log,
-    // share-sheet AirDrop takes): iPhone reader sessions found our card 6/6 at 300 vs 5/6 at 150 (and
-    // 0/2 in the 20:03 take), tag verdicts 8 vs 17, no fall-backs to our reader. Small n; no cost seen.
-    // evidence take pixel-gap-ab-20261129.
+    // iPhone's only window to poll us as a reader. 300 ms found our card more reliably than 150.
     static final int HOOKED_ON_MS = 500, HOOKED_OFF_MS = 300;
-    // Frames: 3 NameDrop bursts per AirDrop burst. NameDrop-ONLY was tried and is WORSE (2026-11-20,
-    // same night, hooked 500/150): first boop per NameDrop-burst activation 6/9 under 3:1 vs 2/14
-    // NameDrop-only. The boop comes in NameDrop bursts, but only while AirDrop frames are also on the
-    // air -- a real iPhone sends both. Never drop the AirDrop frame. Ratio sweeps over adb:
-    // emit_cycle --ei nd_per_ad N (EcpEmitter.NAMEDROP_ONLY = none).
+    // 3 NameDrop bursts per AirDrop burst. NameDrop-only does worse: a real iPhone sends both, so never
+    // drop the AirDrop frame. Override over adb: emit_cycle --ei nd_per_ad N.
     static final int ND_PER_AD = 3;
 
     /**
-     * The hooked timing actually used: HOOKED_ON_MS/OFF_MS unless overridden over adb for an A/B (the OFF
-     * step is the listen-only gap, the iPhone's only chance to poll us as a reader). Persisted, so a Start
-     * or a relaunch keeps it; on_ms 0 restores the defaults.
+     * The hooked timing in use: HOOKED_ON_MS/OFF_MS unless overridden over adb. Persisted; on_ms 0
+     * restores the defaults.
      *   adb shell am broadcast -p com.namedrop.card -a com.namedrop.card.SET_MODE \
      *       --es mode hooked_cycle --ei on_ms 500 --ei off_ms 300
      */
@@ -112,9 +104,8 @@ final class NameDropControl {
     }
 
     /**
-     * The root Engine owns reader mode (`ENGINE EMITTER started`, always-on step 1). While true the
-     * app must not call enable/disableReaderMode at all: reader mode is one global slot, so our own
-     * disable would clear the Engine's burst.
+     * The root Engine owns reader mode (`ENGINE EMITTER started`). While true the app must not call
+     * enable/disableReaderMode: it's one global slot, and our disable would clear the Engine's burst.
      */
     private static volatile boolean rootEmitting;
 
@@ -126,8 +117,8 @@ final class NameDropControl {
             java.util.concurrent.Executors.newSingleThreadExecutor();
 
     /**
-     * Tell the root emitter to defer re-arms for `ms` (0 = release). Called from the HCE service,
-     * so it only enqueues: processCommandApdu must not touch IPC (project notes).
+     * Tell the root emitter to defer re-arms for `ms` (0 = release). Called from the HCE service, so it
+     * only enqueues: processCommandApdu must not do IPC.
      */
     static void sendHold(long ms) {
         if (!rootEmitting) return;
@@ -145,8 +136,8 @@ final class NameDropControl {
     }
 
     /**
-     * Our reader completed SNAP with an iPhone (SnapReader RESUMED): tell the engine to connect to that
-     * iPhone's own _asquic listener, since in this role the iPhone waits for us. Off the NFC thread.
+     * Our reader completed SNAP with an iPhone: tell the engine to connect to that iPhone's _asquic
+     * listener, since in this role it waits for us. Off the NFC thread.
      */
     static void sendConnect(String peerUuid) {
         if (peerUuid == null) return;
@@ -227,12 +218,8 @@ final class NameDropControl {
 
     static synchronized void engage(Context ctx, Listener l) {
         if (proc != null) return;
-        // The card half: the arm that completed every Pixel exchange so far.
-        // Until the hook is decided (the LSPosed module answers within a second), run the hooked cycle with NO default-frame
-        // window: an iPhone that hears the Pixel's default 6A01CF0000 first treats us as a tag and
-        // keeps that verdict for the whole field (2026-11-29 19:02:40: heard 0.35 s before the hook
-        // went live; it spoiled that tap and the next). Unhooked, the card cannot answer while
-        // reader mode is up, but nothing could answer in that window anyway.
+        // The card half. Until the hook is decided, run the hooked cycle with no default-frame window: an
+        // iPhone that hears the Pixel's default 6A01CF0000 first treats us as a tag for the whole tap.
         hookPending = true;
         loadHookedCycle(ctx);
         EcpEmitter.setCycle(hookedOnMs, hookedOffMs);
@@ -259,9 +246,8 @@ final class NameDropControl {
             return;
         }
         stdin = proc.getOutputStream();
-        // A fresh listener UUID per NFC handshake, announced by the engine only from then on, so no
-        // iPhone can resolve us from a stale mDNS cache (SnapIdentity, run 8). The engine announces
-        // nothing until the first handshake hands one out.
+        // A fresh listener UUID per NFC handshake, announced only from then on, so no iPhone can resolve us
+        // from a stale mDNS cache (SnapIdentity).
         SnapIdentity.onNew = NameDropControl::sendAnnounce;
         SnapIdentity.rotate = true;
         // Files queued before Start (or across an engine restart): the new engine starts empty.
@@ -310,8 +296,7 @@ final class NameDropControl {
                     proc = null;
                     stdin = null;
                     SnapIdentity.reset();
-                    // The engine is gone (crash, su denied, killed): don't leave the card emitting
-                    // for a link nobody holds. MainActivity's tick applies the change.
+                    // The engine is gone (crash, su denied, killed): stop the card emitting. MainActivity applies it.
                     EcpEmitter.setArm(EcpEmitter.Arm.OFF);
                 }
             }
@@ -340,8 +325,8 @@ final class NameDropControl {
             Log.w(TAG, "stop: " + e);
         }
         Process p = proc;
-        // If the engine has not exited in 5 s, tear down su; the engine's stdin EOF / shutdown hook
-        // still removes the routing rule and drops the link.
+        // If the engine hasn't exited in 5 s, kill su; the engine's shutdown still removes the routing
+        // rule and drops the link.
         MAIN.postDelayed(() -> {
             if (p.isAlive()) p.destroy();
         }, 5000);
@@ -349,9 +334,8 @@ final class NameDropControl {
     }
 
     /**
-     * FILE <b64 name> <b64 root path> <size>: copy a file the engine received over AirDrop out of its
-     * root-only folder (su cat) into the public Download/AirDrop via MediaStore, so the Files app and
-     * any viewer can open it. Needs no storage permission (an app may add to Downloads). Returns
+     * FILE <b64 name> <b64 root path> <size>: copy a file the engine received out of its root-only
+     * folder (su cat) into Download/AirDrop via MediaStore. Needs no storage permission. Returns
      * "uri\tmime\tname\tbytes" for the UI.
      */
     private static String importFile(Context ctx, String detail) throws Exception {
@@ -431,7 +415,7 @@ final class NameDropControl {
             case "SENT": state = "SENT"; OutgoingFiles.onSent(detail); break;
             case "SEND_FAILED": OutgoingFiles.onFailed(detail); break;
             case "LINK_DOWN": state = "LINK_DOWN"; break;
-            // The Engine re-raises a dropped link by itself (2026-12-06): back to Ready.
+            // The Engine re-raises a dropped link itself: back to Ready.
             case "LINK_UP": if ("LINK_DOWN".equals(state)) state = "READY"; break;
             case "ERROR": case "SU_DENIED": state = "ERROR"; endHookPending(); break;
             case "STOPPED": case "EXITED": state = "OFF"; hooked = false; rootEmitting = false; endHookPending(); break;
@@ -447,24 +431,22 @@ final class NameDropControl {
             case "EMITTER_ERROR": rootEmitting = false; break;
             case "HOOK":
                 if (detail.startsWith("active")) {
-                    // Hooked, the card stays selectable while emitting, so the OFF window no
-                    // longer buys card time; shorten it for more bursts per minute.
-                    // Not TakeConfig.save()d: a relaunch must come back on the unhooked timing.
+                    // Hooked, the card stays selectable while emitting, so shorten the OFF window.
+                    // Not saved: a relaunch starts on the unhooked timing.
                     hooked = true;
                     hookPending = false;
                     hookKnowsGap = true;   // the hook handles the listen-only gap marker
                     EcpEmitter.setCycle(hookedOnMs, hookedOffMs);
                     EcpEmitter.setNamedropPerAirdrop(ND_PER_AD);
                 } else if (detail.startsWith("failed") || detail.startsWith("unavailable")) {
-                    // No hook this run: back to the unhooked toggle, whose OFF phase is the card.
+                    // No hook this run: back to the unhooked cycle, whose OFF phase is the card.
                     endHookPending();
                 }
                 break;
             case "HOOK_LOST":
             case "HOOK_BYPASSED":
-                // BYPASSED: the hook is loaded but the NFC service no longer goes through it, so the
-                // gap marker was aired (Apple Wallet on the iPhone). Same as lost: unhooked cycle,
-                // whose OFF step airs the Pixel's own "ignore" frame and leaves the card listening.
+                // BYPASSED: the NFC service no longer goes through the hook, so the gap marker was aired. Fall back
+                // to the unhooked cycle.
                 hooked = false;
                 hookKnowsGap = false;
                 EcpEmitter.setCycle(500, 2000);

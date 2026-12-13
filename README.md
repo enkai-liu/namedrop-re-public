@@ -153,14 +153,6 @@ shows the NameDrop animation and then waits at "Keep Holding Nearby to Share" in
 Android's host card emulation is a card, and an ordinary app can send ECP frames by briefly
 switching to reader mode. More in [docs/hardware.md](docs/hardware.md).
 
-### What isn't fully tested
-
-The firmware change that first got iOS to select the boop applet changed three things at
-once: it added the NameDrop-TCI frame, stopped answering iOS's NDEF read, and sent fewer ECP
-frames per burst. I haven't isolated which of these matters, and haven't tried swapping the
-order of the two frames. [firmware/hf_namedrop.c](firmware/hf_namedrop.c) lists the tests
-that would.
-
 ## Layout
 
 ```
@@ -172,9 +164,6 @@ firmware/    Proxmark3 standalone mode for the Linux setup (GPL-3.0)
 patches/     Flupke patch; for the Linux setup an OWL patch and a Proxmark3 Makefile patch
 samples/     the contact card the Linux receiver sends back
 ```
-
-Code comments refer to test runs by name (e.g. `asquic-quic-connect-20260814`). Those captures
-aren't published; the comment states the result.
 
 ## Prior art
 

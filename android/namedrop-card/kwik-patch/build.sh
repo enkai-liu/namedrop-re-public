@@ -1,10 +1,10 @@
 #!/bin/sh
-# Rebuild kwik-0.12.1-namedrop.jar: the Maven Central kwik 0.12.1 jar with two byte patches (README.md):
-#   1. the max_udp_payload_size transport parameter we ADVERTISE lowered from 1500 to $MAX (default 1350);
-#   2. the server's minimum Initial datagram size lowered from 1200 to $MIN_INITIAL (default 0 = accept
-#      any size), because an iPhone can send its first Initial in a 1042 B datagram;
-#   3. the probe-timeout backoff capped at 2^$PTO_EXP (default 1): RecoveryManager rebuilt from Kwik's own
-#      sources jar with `Math.pow(2, ptoCount)` -> `Math.pow(2, Math.min(ptoCount, $PTO_EXP))`.
+# Rebuild kwik-0.12.1-namedrop.jar from the Maven Central kwik 0.12.1 jar, with three patches (README.md):
+#   1. the max_udp_payload_size we advertise lowered from 1500 to $MAX (default 1350);
+#   2. the server's minimum Initial datagram size lowered from 1200 to $MIN_INITIAL (default 0 = any),
+#      since an iPhone can send its first Initial in a 1042 B datagram;
+#   3. the probe-timeout backoff capped at 2^$PTO_EXP (default 1), by rebuilding RecoveryManager from
+#      Kwik's sources jar.
 set -e
 cd "$(dirname "$0")"
 MAX="${MAX:-1350}"
@@ -41,10 +41,8 @@ JAVA_HOME="${JAVA_HOME:-/Applications/Android Studio.app/Contents/jbr/Contents/H
   || { echo "javap does not show 2 x sipush $MAX"; exit 1; }
 [ "$("$JAVA_HOME/bin/javap" -cp build/cls -c -p tech.kwik.core.server.impl.InitialPacketMinimumSizeFilter | grep -c "sipush        $MIN_INITIAL$")" = 1 ] \
   || { echo "javap does not show sipush $MIN_INITIAL in the Initial size filter"; exit 1; }
-# Patch 3: rebuild RecoveryManager from the matching sources jar with the backoff exponent capped. Kwik
-# doubles the probe timeout on every probe with no ceiling; on mosey0, where our packets can stop reaching
-# the iPhone for seconds while its packets still reach us, the gaps grew to 5-10 s, so a path that had come
-# back sat idle until the next probe (2026-12-06, evidence take pixel-mosey0-oneway-stalls-20261206).
+# Patch 3: Kwik doubles the probe timeout with no ceiling. On mosey0 our packets can stop getting
+# through for seconds, and the probe gaps grew to 5-10 s, so a recovered path sat idle.
 S=build/kwik-0.12.1-sources.jar
 [ -f $S ] || curl -sf -o $S "${M%.jar}-sources.jar"
 [ "$(curl -sf "${M%.jar}-sources.jar.sha1" | cut -c1-40)" = "$(shasum -a 1 $S | cut -c1-40)" ] || { echo "SHA-1 mismatch: $S"; exit 1; }

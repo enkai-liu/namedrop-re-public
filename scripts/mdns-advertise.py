@@ -1,15 +1,11 @@
 #!/usr/bin/env python3
-"""Advertise us on awdl0 so a bump can find us.
-
-After the NFC handshake iOS resolves `<bonjourListenerUUID>._asquic._udp`, and this is what publishes that
-record (from snap-identity.json, so it matches the UUID the card handed over). Without it the
-bump completes at the NFC layer and then has nowhere to go.
-
-Run it alongside scripts/asquic-receiver.py, which serves the QUIC/HTTP-3 the bump routes to.
+"""Advertise us on awdl0 so a bump can find us: publishes `<bonjourListenerUUID>._asquic._udp` from
+snap-identity.json, matching the UUID the card hands over. Run it alongside
+scripts/asquic-receiver.py.
 
 Run (needs owl up on awdl0):
-    sudo ./scripts/awdl-up.sh            # bring up awdl0 (AR9271, ch6)
-    .venv/bin/python scripts/mdns-advertise.py -i awdl0
+  sudo ./scripts/awdl-up.sh
+  .venv/bin/python scripts/mdns-advertise.py -i awdl0
 """
 import argparse
 import ipaddress
@@ -53,13 +49,8 @@ def listener_uuid():
 
 
 def asquic_record(uuid, addr):
-    """`<listenerUUID>._asquic._udp`, the way a real device publishes it.
-
-    Ground truth (evidence take snap-uuid-is-asquic-instance-20260814): the UUID an iPhone hands
-    over NFC as SNAP key 2 is the name of its `_asquic._udp` SERVICE INSTANCE.
-
-    Mirrors the captured announcement exactly: UPPERCASE instance name, EMPTY TXT, SRV target =
-    our hostname, priority/weight 0.
+    """`<listenerUUID>._asquic._udp`, as a real device publishes it: uppercase instance name, empty
+    TXT, SRV target = our hostname, priority/weight 0.
     """
     return ServiceInfo(
         "_asquic._udp.local.",
@@ -92,22 +83,9 @@ def main():
     logging.info("ADVERTISING %s", info.name)
     logging.info("  server %s  port %d  address %s  TXT empty", info.server, info.port, addr)
 
-    # Re-announce on a timer instead of answering each browse ONCE.
-    #
-    # Why: measured 2026-08-14 (evidence take pm3-dedup-arm{A,B,C}-*). A bump only completes if the
-    # iPhone actually receives our `_asquic` SRV, and the wire says which takes it did. mDNS
-    # Known-Answer Suppression makes a querier list records it already holds, so the phone's own
-    # queries report whether it has ours:
-    #
-    #     arm A (stall)   50 phone queries,  0 carrying our record
-    #     arm B (SUCCESS) 32 phone queries, 14 carrying our record
-    #     arm C (stall)   30 phone queries,  0 carrying our record
-    #
-    # 0/80 across the failing arms: the phone never held the record, i.e. our answers were not
-    # arriving -- NOT that it saw us and declined. We inject through a passive monitor vif, so
-    # there is no L2 ACK and no retransmission for anything we send; a one-shot multicast answer
-    # fired while the phone is inside an AWDL power-save window is simply lost. Repetition is our
-    # only retransmit.
+    # Re-announce on a timer instead of answering each query once. We inject through a passive
+    # monitor vif, so there are no ACKs or retransmits, and a single answer sent while the iPhone is
+    # in an AWDL power-save window is lost. Repeating is our only retransmit.
     logging.info("re-announcing every %.1fs. Ctrl+C to stop.", ANNOUNCE_INTERVAL)
     try:
         while True:

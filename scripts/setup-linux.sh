@@ -12,11 +12,9 @@ sudo apt-get install -y \
   python3 python3-pip python3-venv
 
 echo "== Fetching OWL (third_party/) =="
-# OWL is a submodule pinned to the commit patches/ was written against.
-# We deliberately do NOT clone them fresh as a fallback: upstream HEAD may not take our
-# patches, and a silently-wrong tree is harder to debug than a clear error here. Note the
-# submodules' own .git is a FILE, not a directory, so test for tracked content instead.
-# Either way you are pulling external code that runs as root — review it before trusting it.
+# OWL is a submodule pinned to the commit patches/ was written against. No fallback to a fresh
+# clone: upstream HEAD may not take our patches. A submodule's .git is a file, so test for tracked
+# content instead. This is external code that runs as root; review it first.
 git submodule update --init --recursive || true
 
 missing=""

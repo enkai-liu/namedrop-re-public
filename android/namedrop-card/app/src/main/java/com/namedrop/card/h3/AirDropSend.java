@@ -17,10 +17,7 @@ import java.util.Locale;
 import java.util.zip.Deflater;
 
 /**
- * The file half of AirDrop as the SENDER (2026-11-29): the /Ask body and the /Upload body.
- *
- * Both mirror what a real iPhone sent our receiver in the NFC-initiated file flow
- * (evidence take airdrop-send-bodies-ios, 1796001677-h3-ask):
+ * The file half of AirDrop as the sender: the /Ask and /Upload bodies, mirroring a real iPhone.
  * <pre>
  * /Ask  {TransferID:{id:T}, TransferType:{files:{}}, SenderID, BundleID, SenderComputerName,
  *        SenderModelName, Items:[], Files:[{FileName, FileType (UTI), FileSize, FileBomPath "./name",
@@ -28,18 +25,15 @@ import java.util.zip.Deflater;
  * /Upload  headers content-type application/x-dvzip, transferid T, totalbytes (sum of file sizes);
  *          body dvzip
  * </pre>
- * Left out, as in every NameDrop we completed: SenderRecordData + SenderIdentityAuthTag (an
- * Apple-signed identity, Milestone A; an Everyone-mode receiver does not need it) and FileIcon
- * (a JPEG 2000 thumbnail, cosmetic).
+ * Omitted: SenderRecordData + SenderIdentityAuthTag (Apple-signed; an Everyone-mode receiver doesn't
+ * need them) and FileIcon (cosmetic).
  *
  * dvzip = [4-byte BE length][zlib stream] blocks whose inflated bodies concatenate into an ODC
- * ('070707') cpio. A length with the HIGH BIT set is a STORED block of `len & 0x7fffffff` raw bytes;
- * iOS uses it for data that does not compress (a HEIC: 15 zlib + 16 stored 128 KiB blocks), so iOS
- * reads it. Archive layout as a real macOS sender (patches/opendrop-py312-zeroconf-compat.patch, the
- * encoder that landed files on a live iPhone from Linux): '.' dir, then per file './name' + data and
- * its './._name' AppleDouble sidecar, then TRAILER!!! padded to 512 B.
+ * ('070707') cpio. A length with the high bit set is a stored block of `len & 0x7fffffff` raw bytes.
+ * Archive layout as a macOS sender: '.', then per file './name' + data and its './._name'
+ * AppleDouble sidecar, then TRAILER!!! padded to 512 B.
  *
- * Kept free of android.* so tools/ can run it on the desktop (scripts/test-file-send.sh).
+ * No android.* imports, so tools/ can run it on the desktop (scripts/test-file-send.sh).
  */
 public final class AirDropSend {
 

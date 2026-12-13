@@ -1,16 +1,11 @@
 #!/usr/bin/env python3
-"""Is our receiver ACTUALLY discoverable on awdl0 right now?
+"""Is our receiver discoverable on awdl0 right now?
 
-Why this exists: take pm3-namedrop-gap1-20260814-123628 burned 75 s of bumping while our
-mDNS was dead. OWL had restarted, awdl0 was recreated with a new ifindex, and the receiver's
-zeroconf socket stayed bound to the OLD scope id -- it logged one `OSError: [Errno 101]
-Network is unreachable` 40 s before the take and then sat there, process alive, listening
-socket open, advertising NOTHING. Every symptom of a healthy rig; zero packets on the air.
+If OWL restarts, awdl0 comes back with a new ifindex and the advertiser can silently stop
+advertising while its process looks healthy. So browse for our own service the way the iPhone
+would.
 
-`ps` says nothing useful here, and neither does the listening socket. The only honest check is
-to browse for our own service the way the iPhone would, so that is what this does.
-
-Exit 0 = discoverable (safe to bump). Exit 1 = NOT discoverable (restart the advertiser).
+Exit 0 = discoverable (safe to bump). Exit 1 = not discoverable (restart the advertiser).
 """
 import argparse
 import ipaddress

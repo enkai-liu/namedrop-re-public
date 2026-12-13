@@ -4,15 +4,13 @@ import android.os.Handler;
 import android.os.Looper;
 
 /**
- * The emit duty cycle, moved out of MainActivity (2026-12-06) so it can run from NameDropService in
- * the background as well as from the Activity. The rules are unchanged; they are commented where they
- * live in the code below and in the project notes.
+ * The emit duty cycle; runs from NameDropService in the background or from the Activity.
  *
  * CYCLE: emit for cycleOnMs, then an OFF step for cycleOffMs. Hooked, the OFF step is a listen-only
  * gap (or a re-arm with the next frame); unhooked, reader mode drops and the card answers.
  * COEXIST: flags 0x1000 re-armed every period.
  *
- * One driver may own the slot at a time: reader mode is one global slot in NfcService.
+ * Reader mode is one global slot in NfcService, so only one driver may own it at a time.
  */
 final class CycleDriver {
     interface Hooks {
@@ -76,9 +74,8 @@ final class CycleDriver {
         @Override
         public void run() {
             if (EcpEmitter.getArm() != EcpEmitter.Arm.CYCLE) return;
-            // Always-on screen gate (the project notes): NfcService applies reader mode
-            // only with the screen on and unlocked, and a reader mode still SET below that turns
-            // discovery off entirely: no card, no Wallet. So clear it and wait. Never mid-session.
+            // NfcService applies reader mode only with the screen on and unlocked, and a reader mode left set
+            // otherwise turns discovery off entirely (no card, no Wallet). So clear it and wait; never mid-session.
             if (!hooks.mayEmit() && !NameDropHceService.isInSession()) {
                 if (!gateHold) {
                     gateHold = true;
@@ -95,20 +92,16 @@ final class CycleDriver {
                 Probe.line("EMIT cycle RESUMED - screen on and unlocked");
             }
             if (cyclePhaseOn) {
-                // The OFF switch is a discovery reconfiguration too, and it tears down an active
-                // link just like the ON switch (measured 2026-11-20: it killed a SNAP resume 3/3).
-                // Stay ON a little longer instead.
+                // Switching OFF also reconfigures discovery and would tear down the active link; stay ON a little longer.
                 if (NameDropHceService.isInSession()) {
                     Probe.line("EMIT cycle-off DEFERRED - ISO-DEP session or SNAP resume in flight");
                     handler.postDelayed(this, 100);
                     return;
                 }
                 if (EcpEmitter.cycleSkipsDefaultFrame()) {
-                    // Hooked: never drop reader mode, because plain discovery airs the Pixel's
-                    // default 6A01CF0000, which the iPhone does not treat as NameDrop.
-                    // Preferred: a listen-only gap (no field, no frame, card on), so the iPhone's
-                    // reader can poll us (EcpEmitter.cycleListenGap). The next ON step is then a
-                    // real reconfiguration by itself (tech mask 0 -> A), so it bursts.
+                    // Hooked: never drop reader mode, because plain discovery airs the Pixel's default 6A01CF0000,
+                    // which the iPhone doesn't treat as NameDrop. Prefer a listen-only gap (no field, card on) so the
+                    // iPhone's reader can poll us; the next ON step then reconfigures and bursts by itself.
                     if (EcpEmitter.cycleListenGap(slot)) {
                         // No burst in a gap, so no frame advance: the ON step advances it.
                         cyclePhaseOn = false;
@@ -120,9 +113,7 @@ final class CycleDriver {
                     EcpEmitter.cycleFlipFrame();
                     EcpEmitter.apply(slot, "cycle-rearm");
                     cyclePhaseOn = false;
-                    // Keep the short phase. Tried 500/500 (2026-11-29, run 4): the iPhone's reader then
-                    // found no gap in our field to poll in (0 activations in a 5 s reader session, vs
-                    // ~72 ms under 500/150). evidence take pixel-post-exchange-silence-20261129 runs 3-4.
+                    // Keep the short phase: with a long one the iPhone's reader finds no gap in our field to poll in.
                     handler.postDelayed(this, EcpEmitter.getCycleOffMs());
                     return;
                 }
@@ -131,9 +122,7 @@ final class CycleDriver {
                 cyclePhaseOn = false;
                 handler.postDelayed(this, EcpEmitter.getCycleOffMs());
             } else {
-                // ⚠️ NEVER RAISE OUR FIELD MID-HANDSHAKE. Our own reader field tears down an
-                // in-flight ISO-DEP session, and the teardown is reported as reason=0
-                // LINK_LOSS -- byte-identical to the phone having walked away.
+                // Never raise our field mid-handshake: it tears down the ISO-DEP session (reported as LINK_LOSS).
                 if (NameDropHceService.isInSession()) {
                     Probe.line("EMIT cycle-on DEFERRED - ISO-DEP session in flight");
                     handler.postDelayed(this, EcpEmitter.getCycleOffMs());
@@ -151,9 +140,8 @@ final class CycleDriver {
     };
 
     /**
-     * Start: begin the new cycle with a burst NOW. Otherwise Start can land in the old cycle's 2 s
-     * OFF phase, where reader mode is down and the default frame is on the air for up to 2 s more
-     * (2026-11-29 19:15:56: 1.3 s), exactly when the user brings the iPhone over.
+     * Start with a burst now, rather than in the old cycle's OFF phase, which would keep the default
+     * frame on the air just as the user brings the iPhone over.
      */
     void restartForStart() {
         if (EcpEmitter.getArm() != EcpEmitter.Arm.CYCLE) return;

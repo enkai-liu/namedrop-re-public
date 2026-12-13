@@ -18,18 +18,12 @@ import tech.kwik.agent15.engine.KeyExchangeFactory;
 import tech.kwik.agent15.engine.impl.KeyExchangeFactoryImpl;
 
 /**
- * Agent15's key exchange, with an X25519 that works on Android.
+ * Agent15's key exchange, with an X25519 that works on Android. Agent15 asks for
+ * NamedParameterSpec("X25519") and casts to XECPublicKey; Conscrypt rejects the former and doesn't
+ * produce the latter. Conscrypt's plain "XDH" defaults to X25519 with X.509-wrapped keys, so we use that.
  *
- * ⚠️ WHY (2026-11-15): the iPhone's ClientHello keys on X25519, and Agent15's XDHKeyExchange does
- * `KeyPairGenerator.getInstance("XDH").initialize(new NamedParameterSpec("X25519"))` and casts to
- * java.security.interfaces.XECPublicKey. Conscrypt rejects the NamedParameterSpec
- * (InvalidAlgorithmParameterException → a bare RuntimeException mid-handshake, connection aborted,
- * the iPhone sits on "Waiting…") and its X25519 keys are not XECPublicKeys anyway. Conscrypt DOES do
- * "XDH" with its default curve (X25519) and X.509-wrapped keys, so this uses exactly that.
- *
- * Registered through META-INF/services (src/main/resources); Agent15's own service file is excluded
- * in app/build.gradle.kts so this is the only factory ServiceLoader finds. EC groups delegate to
- * Agent15's implementation, which works on Android.
+ * Registered via META-INF/services; Agent15's own service file is excluded in app/build.gradle.kts.
+ * EC groups delegate to Agent15.
  */
 public final class AndroidKeyExchangeFactory implements KeyExchangeFactory {
     private final KeyExchangeFactoryImpl agent15 = new KeyExchangeFactoryImpl();

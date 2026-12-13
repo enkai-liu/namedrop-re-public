@@ -11,11 +11,8 @@ import android.os.VibratorManager;
 import android.util.Log;
 
 /**
- * Sound and haptics for the two beats of the animation: the charge (a quiet rising swell) and the
- * pop (a short bright hit over a low thump).
- *
- * Both sounds are synthesised here at start-up. Nothing is loaded from a file and nothing is copied
- * from Apple's audio: only the shape (about 1.3 s of rise, then a ~0.4 s hit) follows the reference.
+ * Sound and haptics for the two beats of the animation: the charge (a rising swell) and the pop
+ * (a short bright hit over a low thump). Both sounds are synthesised here; no audio files.
  */
 public final class NameDropFeedback {
     private static final String TAG = "NameDropUi";
@@ -38,11 +35,8 @@ public final class NameDropFeedback {
             Log.w(TAG, "no vibrator: " + e);
         }
         vibrator = v;
-        // HARDWARE_FEEDBACK, not NOTIFICATION: Android drops NOTIFICATION-usage vibrations while the
-        // ringer is on silent (the Pixel's usual state, 2026-11-29: no haptic at all on a bump), and
-        // HARDWARE_FEEDBACK is also on the allow-list for apps that are not in the foreground, which
-        // is the case once this runs from an overlay. Like an iPhone, the haptic now plays on silent;
-        // the sound still follows the ringer (USAGE_ASSISTANCE_SONIFICATION is muted on silent).
+        // HARDWARE_FEEDBACK, not NOTIFICATION: Android drops NOTIFICATION vibrations on silent and for
+        // background apps. The sound still follows the ringer.
         vibAttrs = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK);
         try {
             swell = track(synthSwell());

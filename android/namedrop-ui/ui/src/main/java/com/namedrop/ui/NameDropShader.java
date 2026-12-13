@@ -74,7 +74,7 @@ final class NameDropShader {
             + "    float3 light = rim * prof * 0.18 + float3(1.0, 0.97, 0.92) * uRingA * 0.22 * inside;\n"
             + "\n"
             // The warm glow that climbs from the bottom edge during the charge; the pop fires when
-            // it reaches the top (reference recording, 2026-11-25).
+            // it reaches the top.
             + "    float ry = (xy.y - uRiseY) / max(uRiseH, 1.0);\n"
             + "    float rx = (xy.x - uRes.x * 0.5) / max(uRiseW, 1.0);\n"
             + "    float rise = uRiseA * exp(-ry * ry - rx * rx);\n"

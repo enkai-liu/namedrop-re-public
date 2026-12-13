@@ -5,12 +5,8 @@ import android.os.IBinder;
 import android.os.Parcel;
 
 /**
- * Raise / drop the Pixel's AWDL link (mosey0) through Google's IMoseyService, as root.
- *
- * The in-app copy of android/mosey-start/MoseyStart.java (the CLI that proved it, 2026-11-15); the
- * wire layout and the replayed config are documented there and in
- * evidence take mosey-start-capture. The link lives exactly as long as this process holds the
- * Binder token passed to start(), so the engine holds one MoseyLink for its whole life.
+ * Raise / drop the Pixel's AWDL link (mosey0) through Google's IMoseyService, as root. The link
+ * lives as long as this process holds the Binder token passed to start().
  */
 final class MoseyLink {
     static final String DESC = "com.google.android.moseyservice.IMoseyService";
@@ -72,9 +68,8 @@ final class MoseyLink {
                 p.writeByteArray(cfg);
             });
         } catch (NullPointerException e) {
-            // mosey_server answers a failed radio bring-up ("Start mosey returned null", e.g.
-            // init_driver / if_up: No such device for wonder0) with a bare remote NPE. Seen
-            // 2026-11-25 with the Wi-Fi hotspot on: the SoftAP holds the radio.
+            // mosey_server reports a failed radio bring-up as a bare remote NPE; the Wi-Fi hotspot holding the
+            // radio is one cause.
             throw new IllegalStateException("mosey could not raise the AWDL radio (is the Wi-Fi hotspot on?"
                     + " logcat -s mosey_daemon says why)", e);
         }

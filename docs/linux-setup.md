@@ -7,7 +7,7 @@ Here the NFC bump is answered by a **Proxmark3** (Iceman fork) or an **unrooted 
 (tested on a Pixel 9), and the contact exchange runs over AWDL on a **Linux machine** (I use
 Ubuntu 24.04) with an **AR9271 USB Wi-Fi adapter**. The card only handles the bump.
 
-The AR9271 works but is slow; [hardware.md](hardware.md#wi-fi--monitor-mode-and-frame-injection)
+The AR9271 works but is slow; [hardware.md](hardware.md#wi-fi-monitor-mode-and-frame-injection)
 lists a faster MT7612U option that I haven't verified yet. All commands below run from the repo
 root.
 

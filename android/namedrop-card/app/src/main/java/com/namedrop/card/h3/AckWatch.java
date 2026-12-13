@@ -9,20 +9,17 @@ import tech.kwik.core.common.EncryptionLevel;
 import tech.kwik.core.common.PnSpace;
 
 /**
- * Answers "has the peer acknowledged everything we sent in the 1-RTT space?" for a Kwik 0.12.1
- * server connection. Kwik has no public API for it, so this reads three private fields:
+ * Answers "has the peer acked everything we sent in the 1-RTT space?" for a Kwik 0.12.1 server
+ * connection, by reading private fields:
  *
  *   ServerConnectionImpl.sender            (SenderImpl)
  *   SenderImpl.sendRequestQueue[App]       -> hasRequests() / hasProbe()   (queued, not yet sent)
  *   SenderImpl.recoveryManager
  *     .lossDetectors[PnSpace.App]          -> ackElicitingInFlight()       (sent, not yet acked)
  *
- * Why it matters: QuicConnection.close() is an immediate close. Kwik sends CONNECTION_CLOSE and
- * drops every unacked STREAM frame, so a lost /Exchange reply is never resent. On mosey0
- * (srtt ~258 ms, rttvar ~220 ms ⇒ PTO ~1.2 s) a fixed 1 s close fires before the first resend.
- *
- * Pinned to the Kwik jar in kwik-patch/. If a Kwik upgrade renames these fields, {@link #bind} throws and
- * the receiver falls back to the old fixed delay (and logs it). tools/AckCloseHarness tests this.
+ * QuicConnection.close() drops unacked STREAM data, so closing too early loses a lost /Exchange
+ * reply for good. If a Kwik upgrade renames these fields, {@link #bind} throws and the receiver
+ * falls back to a fixed delay. Tested by tools/AckCloseHarness.
  */
 final class AckWatch {
     private final Object appQueue;

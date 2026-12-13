@@ -17,21 +17,17 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Files queued to SEND to an iPhone by bumping (NFC-initiated AirDrop, Pixel → iPhone; 2026-11-29).
+ * Files queued to send to an iPhone by bumping (NFC-initiated AirDrop, Pixel → iPhone).
  *
- * A file picked in the app (or shared into it from another app) is copied into files/outgoing/, where
- * the root engine can read it, and handed to the engine with a `sendfile` line. While anything is
- * queued:
+ * A picked or shared-in file is copied into files/outgoing/, where the root engine can read it, and
+ * handed to the engine with a `sendfile` line. While anything is queued:
  * <ul>
- *   <li>our SNAP READER pushes the share-sheet label (SnapReader.offerFiles), the flavour a real
- *       sending iPhone pushed to our card when it sent us a photo;</li>
- *   <li>our CARD refuses a NameDrop-labelled push (SnapApplet.refuseNameDrop): an iPhone that asks for
- *       NameDrop runs NameDrop whatever we answer (2026-11-29 21:12, cards swapped instead of a send). A
- *       share-sheet push is still answered (21:10, the send that worked). Forcing our card's label
- *       (SnapApplet.offerLabel, `cardOffers`) did not change the iPhone's flow and is now off by default
- *       (adb `--es mode card_offers_files --ez on true` to try it again);</li>
- *   <li>after a handshake in EITHER role the engine looks for the iPhone's `_asquic` listener and
- *       runs /Ask + /Upload at it (in a file send the receiver listens, as our own receiver did).</li>
+ *   <li>our SNAP reader pushes the share-sheet label (SnapReader.offerFiles);</li>
+ *   <li>our card refuses a NameDrop-labelled push (SnapApplet.refuseNameDrop), since an iPhone that
+ *       asks for NameDrop runs NameDrop whatever we answer. Forcing our card's label
+ *       (SnapApplet.offerLabel) is off by default: adb `--es mode card_offers_files --ez on true`;</li>
+ *   <li>after a handshake in either role the engine finds the iPhone's `_asquic` listener and runs
+ *       /Ask + /Upload at it.</li>
  * </ul>
  * The queue empties when the engine reports SENT.
  */

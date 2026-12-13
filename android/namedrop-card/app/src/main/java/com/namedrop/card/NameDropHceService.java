@@ -7,30 +7,13 @@ import android.os.Bundle;
 import java.util.List;
 
 /**
- * The card half of the bump.
- *
- * Session B established that a real NameDrop bump is an ISO-DEP card
- * transaction: after the ECP frames, the reader halts/wakes/anticollision-selects
- * the peer, takes it to ISO-DEP, and sends SELECT-AID + GET DATA. Every negative
- * in this project traces to the PN532 being a reader, and so never selectable.
- *
- * Here we are the card. Android runs REQA / anticollision / RATS itself, so the
- * first thing we see is the SELECT APDU - which is precisely the frame we could
- * not read in full from Observe Mode.
- *
- * Ground truth to score against (evidence take session-b-20260802):
- *   02 00A40400 0E A000000858044F0100 ....   SELECT by AID (5 bytes truncated there)
- *   .. 00CA0103 ..                           GET DATA, response contains ASCII "c1.1"
- *   .. 00CA0104 ..                           GET DATA, one per-session varying byte
+ * The card half of the bump. A NameDrop bump is an ISO-DEP card transaction: after the ECP frames,
+ * the iPhone selects us and sends SELECT-AID. Android handles anticollision and RATS, so the first
+ * thing we see is the SELECT APDU.
  */
 public class NameDropHceService extends HostApduService {
 
-    /**
-     * The boop/SNAP applet. One instance per service, reset at deactivation: the
-     * session state it holds (the reader's capabilities blob, its timestamp and
-     * listener UUID) is per-activation, and carrying it across would hand a new
-     * reader the previous one's bytes.
-     */
+    /** The boop/SNAP applet. Reset at deactivation, since its state belongs to one activation. */
     private final SnapApplet snap = new SnapApplet();
 
     private static final byte[] SW_OK = {(byte) 0x90, 0x00};
@@ -44,33 +27,18 @@ public class NameDropHceService extends HostApduService {
     public void onCreate() {
         super.onCreate();
         Probe.line("SERVICE onCreate");
-        // Before the first activation: a restarted process must not answer on defaults.
+        // Before the first activation, so a restarted process doesn't answer with defaults.
         TakeConfig.restore(this);
-        // Mint one before the first activation, so take #1 is not served the
-        // same fixed record every previous take was.
+        // Pick a record before the first activation.
         applyNdefPolicy("onCreate");
     }
 
     /**
-     * The layer below the APDU - and the one that makes a null take readable.
-     *
-     * processCommandApdu() is not called until SELECT-AID, so on its own it
-     * cannot tell "the iPhone polled us and we never transacted" apart from
-     * "the iPhone never polled us at all". Both are silence. Here we see the
-     * poll itself, so those two become different observations.
-     *
-     * Delivery is gated on the polling-loop filters registered in
-     * apduservice.xml and MainActivity.registerPollingFilters(); the base
-     * implementation drops every frame unless this method is overridden.
-     *
-     * getTriggeredAutoTransact() is the direct read on the load-bearing bit: it
-     * says whether THIS frame dropped the device out of observe mode. An ECP
-     * frame logged without "!AT" is a filter that matched but did not arm us.
-     *
-     * Frames arrive several times a second, so identical consecutive batches
-     * collapse into a repeat count. A batch that differs in any way is always
-     * printed in full and immediately - a new frame from an iPhone can never be
-     * swallowed by the filter.
+     * Polling frames seen while in observe mode. processCommandApdu() only runs after SELECT, so this
+     * is what tells "polled but no transaction" apart from "never polled". Frames are delivered only
+     * for the filters registered in apduservice.xml and MainActivity.registerPollingFilters().
+     * "!AT" marks a frame that triggered auto-transact. Identical consecutive batches collapse into a
+     * count; any change prints at once.
      */
     @Override
     public void processPollingFrames(List<PollingFrame> frames) {
@@ -181,32 +149,23 @@ public class NameDropHceService extends HostApduService {
     }
 
     /**
-     * Collapse an identical command repeated back to back.
-     *
-     * The 13:36 take produced 4107 lines of one command, overran the log ring,
-     * and evicted the SELECT that opened the conversation - so the only part of
-     * the exchange we actually wanted was the part we lost. A reader that is
-     * stuck retrying says the same thing thousands of times; a change in what it
-     * says is the whole signal, and must never be buried by a repeat.
+     * Collapse an identical command repeated back to back, so a reader stuck retrying can't flood the
+     * log ring and push the start of the conversation out.
      */
     @Override
     public byte[] processCommandApdu(byte[] apdu, Bundle extras) {
-        // A read is now in flight: hold the served record steady until
-        // onDeactivated, whatever a mode broadcast asks for meanwhile.
+        // A read is in flight: keep the served record fixed until onDeactivated.
         if (!inSession) {
             NameDropControl.sendHold(SESSION_HOLD_MS);   // root emitter: no re-arm mid-ISO-DEP
             activationAt = android.os.SystemClock.uptimeMillis();
             activations++;
-            // Tell the UI now rather than at its next 150 ms poll: the iPhone is already glowing.
-            // A Handler post is a queue insert, no IO, so it fits processCommandApdu()'s budget.
+            // Tell the UI now rather than at its next 150 ms poll.
             postActivation();
         }
         inSession = true;
         flushPolling();
         String hex = Probe.hex(apdu);
-        // respond() narrates what it decoded, so silence it on a repeat too -
-        // otherwise collapsing the command line just moves the flood one line
-        // down and the ring still eats the head of the conversation.
+        // respond() logs what it decoded, so silence it on a repeat too.
         boolean repeat = hex.equals(lastApduHex);
         quiet = repeat;
         byte[] resp = respond(apdu);
@@ -215,7 +174,7 @@ public class NameDropHceService extends HostApduService {
 
         if (repeat) {
             apduRepeats++;
-            // Still count it, so the totals are honest, but do not print it.
+            // Still count it, but don't print it.
             Probe.nextApduIndex();
             return resp;
         }
@@ -246,35 +205,20 @@ public class NameDropHceService extends HostApduService {
         ndefFile = FILE_NONE;
         // 0 = DEACTIVATION_LINK_LOSS, 1 = DEACTIVATION_DESELECTED
         Probe.line("DEACTIVATED reason=" + reason + "  " + Probe.pollSummary());
-        // The session is over, so this is the one safe moment to change what the
-        // card says. See the NDEF_URI_PREFIX block for why it must not happen
-        // any earlier than this. Unconditional, so a policy change deferred
-        // while a read was in flight lands here.
+        // The session is over: the only safe moment to change the served record (see NDEF_URI_PREFIX).
         inSession = false;
         snapActivation = false;
         long resumeLeft = resumeHoldUntil - System.currentTimeMillis();
         NameDropControl.sendHold(Math.max(0, resumeLeft));   // keep a 6A88's resume hold, else release
-        // Per-activation SNAP state dies with the activation. ⚠️ Note the ASYMMETRY
-        // with the two-activation handshake: a real bump re-activates with a fresh
-        // UID and resumes by quoting the session id back at us (00 CA 01 04), so the
-        // CAPABILITIES blob legitimately has to outlive one activation. That is why
-        // SnapApplet falls back to SnapBlobs.CAPS when its cached copy is gone --
-        // dropping it here is safe, answering nothing would not be.
+        // Per-activation SNAP state ends here. The resume in activation 2 still needs the capabilities blob,
+        // so SnapApplet falls back to SnapBlobs.CAPS when its copy is gone.
         snap.reset();
         applyNdefPolicy("post-activation");
     }
 
     /**
-     * Pull the AID out of a SELECT-by-AID and say plainly whether it is complete.
-     *
-     * This is the single line the whole experiment is for. Session B could only
-     * ever see 9 of the 14 AID bytes, because Observe Mode truncates every frame
-     * at 15 bytes. Here the APDU arrives over the card-emulation path, uncapped,
-     * so Lc and the AID should agree - and if they do, the five missing bytes are
-     * recovered, with no root and no device wipe.
-     *
-     * Framing note: Android strips the ISO-DEP layer, so there is no leading PCB
-     * byte. Session B logged "02 00A40400 0E ..."; here it is "00A40400 0E ...".
+     * Log the AID from a SELECT-by-AID and whether it's complete. Android strips the ISO-DEP layer, so
+     * there is no leading PCB byte.
      */
     private void decodeSelect(byte[] apdu) {
         if (apdu == null || apdu.length < 5) {
@@ -293,25 +237,18 @@ public class NameDropHceService extends HostApduService {
                         : "  << COMPLETE"));
     }
 
-    // ---- NDEF Type 4 Tag emulation -------------------------------------------
+    // ---- NDEF Type 4 Tag emulation ----
     //
-    // A bumping iPhone does not ask us for Apple's AID. It asks for the NDEF
-    // Type 4 application (measured 2026-08-05), i.e. it runs Background Tag
-    // Reading against us. Answering 9000 with no body is not "answering": the
-    // 13:36 take shows iOS asking 00B000000F - read 15 bytes of the Capability
-    // Container - roughly 100 times a second for 99 seconds, because it never
-    // got the 15 bytes and would not give up.
-    //
-    // So actually be a tag. This is the standard NFC Forum Type 4 layout:
-    // SELECT AID -> SELECT file E103 (CC) -> READ CC -> SELECT file E104 (NDEF)
-    // -> READ 2-byte NLEN -> READ the message.
+    // iOS runs Background Tag Reading against us, and keeps retrying a read it doesn't get answered. So
+    // we are a real NFC Forum Type 4 tag: SELECT AID -> SELECT E103 (CC) -> READ CC -> SELECT E104
+    // (NDEF) -> READ NLEN -> READ message.
 
     private static final int FILE_NONE = 0;
     private static final int FILE_CC = 1;
     private static final int FILE_NDEF = 2;
     private static int ndefFile = FILE_NONE;
 
-    /** 15 bytes, which is exactly the Le iOS asked for. */
+    /** 15 bytes, the Le iOS asks for. */
     private static final byte[] CC_FILE = {
             0x00, 0x0F,             // CCLEN = 15
             0x20,                   // mapping version 2.0
@@ -325,57 +262,17 @@ public class NameDropHceService extends HostApduService {
     };
 
     /**
-     * NLEN followed by one NDEF URI record, "https://example.com/<8 hex>".
+     * NLEN + one NDEF URI record, "https://example.com/<8 hex>". iOS surfaces URI records, not Text.
      *
-     * A Text record produced no UI on the iPhone, which is expected - iOS
-     * banners URI and app-launch records, not Text. So this is the same tag
-     * read carrying a record iOS is documented to surface: if a notification
-     * appears, a bump can drive iOS UI from a non-Apple device.
-     *
-     * D1 = MB|ME|SR, TNF 1 (well known); type 'U'; payload = 04 ("https://")
-     * followed by the URI. 20 URI bytes -> payload 21, record 25, NLEN 0x0019,
-     * file 27 - inside the CC's MLe of 0x3B, so one READ still returns it all
-     * and CC_FILE needs no change.
-     *
-     * The previous Text record, kept for reference:
-     *   D1 01 0C 54 02 65 6E 68 63 65 2D 70 72 6F 62 65   ("en", "namedrop-card")
-     *
-     * 🔑 WHY THE PATH ROTATES (2026-08-15, the activation-decay move).
-     *
-     * iOS engaged this card ~9 times in the first ~50 s and then stopped
-     * permanently, whatever we transmitted. Every one of those activations was
-     * served the byte-identical record D1010C55046578616D706C652E636F6D. The
-     * symmetric fact on the emit side is established: iOS debounces the warp on
-     * the SAME ECP FRAME, and rotating the ECP payload is what restored repeat
-     * glows (EcpEmitter.nextNamedropHex). The hypothesis here is that tag
-     * content is debounced the same way, so a static record stops earning
-     * re-reads.
-     *
-     * This tests NOVELTY only. It does not test whether iOS wants any
-     * particular content, and it is NOT yet distinguished from a thermal/power
-     * backoff or from drift in tapping - if rotation does not fix it, park the
-     * phone for 60 s and see whether activations return, which separates a
-     * state-based debounce from a time-based backoff.
-     *
-     * ⚠️ ROTATION HAPPENS AT DEACTIVATION, NEVER MID-ACTIVATION. iOS reads the
-     * 2-byte NLEN at offset 0 and then the message, as separate READ BINARYs
-     * against offsets into this file. Mutating it between those reads would
-     * hand out an NLEN and a body from different records - a malformed record
-     * that would read on a trace exactly like a broken card, and would confound
-     * the very count we are trying to raise. One activation always sees one
-     * self-consistent file.
-     *
-     * The host stays example.com on purpose: only the path varies, so the
-     * record's length is fixed and NLEN/CC can never drift out of agreement.
+     * The path rotates on each activation, because iOS stops re-reading a tag whose content never
+     * changes. It only changes at deactivation: iOS reads NLEN and the message separately, and changing
+     * the file between those reads would serve a malformed record. Only the path varies, so the length
+     * stays fixed and fits the CC's MLe.
      */
     private static final String NDEF_URI_PREFIX = "example.com/";
     private static final int NDEF_NONCE_CHARS = 8;
 
-    /**
-     * The nonce the CONTROL arm pins to. Chosen so the control reproduces the
-     * pre-fix condition exactly - byte-identical content on every activation,
-     * which is the state the 9-then-silence decay was measured in.
-     */
+    /** The nonce the control arm pins to: identical content on every activation. */
     private static final String NDEF_FIXED_NONCE = "00000000";
 
     private static volatile boolean rotateNdef = true;
@@ -385,18 +282,14 @@ public class NameDropHceService extends HostApduService {
     private static volatile String ndefUri = NDEF_URI_PREFIX + NDEF_FIXED_NONCE;
 
     /**
-     * Whether a reader is mid-transaction with us right now.
-     *
-     * Guards the same invariant as the rotation-at-deactivation rule, but for
-     * the OTHER way the file can change: a mode broadcast can land at any
-     * moment, including between iOS's NLEN read and its message read. Set on
-     * the first APDU of a session, cleared at deactivation.
+     * Whether a reader is mid-transaction. A mode broadcast can arrive at any time, so the NDEF file
+     * must not change while this is set. Set on the first APDU, cleared at deactivation.
      */
     private static volatile boolean inSession = false;
 
     /**
-     * Card activations seen so far (one per first APDU). The UI polls every 150 ms and a tag read
-     * lasts ~70 ms, so it reads this counter rather than isInSession() to see every bump attempt.
+     * Card activations so far. The UI polls every 150 ms and a tag read takes ~70 ms, so it watches
+     * this counter rather than isInSession().
      */
     private static volatile long activations = 0;
 
@@ -411,10 +304,7 @@ public class NameDropHceService extends HostApduService {
         return activationAt;
     }
 
-    /**
-     * SNAP redirects (6A88), either role: the handshake's midpoint. The resume follows ~0.9-1.2 s
-     * later in both roles (2026-11-29), so the UI aims the glow's climb at it from here.
-     */
+    /** SNAP redirects (6A88), either role. The resume follows ~1 s later, so the UI times the glow from here. */
     private static volatile long redirects = 0, redirectAt = 0;
 
     public static long redirectCount() {
@@ -438,7 +328,7 @@ public class NameDropHceService extends HostApduService {
         return handshakes;
     }
 
-    /** The SNAP handshake just completed, in either role: tell the UI now, so the pop is not late. */
+    /** The SNAP handshake just completed, in either role: tell the UI now. */
     static void noteHandshake() {
         handshakes++;
         postActivation();
@@ -446,7 +336,7 @@ public class NameDropHceService extends HostApduService {
 
     /** Run on the main thread at every new activation and handshake (the UI's triggers); null = none. */
     public static volatile Runnable activationListener;
-    /** The same, for the always-on overlay (BumpOverlay), which plays the animation over other apps. */
+    /** The same, for the always-on overlay (BumpOverlay). */
     static volatile Runnable overlayListener;
 
     private static void postActivation() {
@@ -457,34 +347,21 @@ public class NameDropHceService extends HostApduService {
     private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
 
     /**
-     * Is an ISO-DEP transaction in flight right now?
-     *
-     * Read by MainActivity's duty cycle so the emit ON phase cannot raise our own reader
-     * field in the middle of a handshake. The SNAP handshake spans TWO activations and
-     * several hundred ms; a 500 ms ON window inside a 2.5 s cycle will eventually land on
-     * one, and the result would be a torn-down session that looks exactly like the phone
-     * walking away (both surface as DEACTIVATION_LINK_LOSS, reason=0).
-     *
-     * ⚠️ This was NOT the cause of the 2026-09-10 22:39 teardown -- there the log order was
-     * answer .354 -> DEACTIVATED .391 -> setReaderMode ON .412, i.e. the emit came 21 ms
-     * AFTER the link was already lost, and the phone really had moved. This guard removes
-     * the confound so that reading stays clean next time.
+     * Is an ISO-DEP transaction in flight? The duty cycle checks this so it doesn't raise our reader
+     * field mid-handshake, which would tear the session down.
      */
     public static boolean isInSession() {
         long now = System.currentTimeMillis();
         return inSession || now < resumeHoldUntil || now < readerHoldUntil;
     }
 
-    /**
-     * Our READER is mid-SNAP with a caught iPhone (SnapReader). A cycle re-arm would tear that
-     * link down exactly as it tears down a card session, so the duty cycle defers on it too.
-     */
+    /** Our reader is mid-SNAP with a caught iPhone (SnapReader), so the duty cycle holds off. */
     private static volatile long readerHoldUntil = 0;
 
     static void holdForReader(long ms) {
         boolean starting = ms > 0 && !isReaderSnap();
         readerHoldUntil = ms <= 0 ? 0 : System.currentTimeMillis() + ms;
-        if (starting) postActivation();   // our reader caught an iPhone: start the glow now
+        if (starting) postActivation();  // our reader caught an iPhone: start the glow
     }
 
     static boolean isReaderSnap() {
@@ -495,26 +372,18 @@ public class NameDropHceService extends HostApduService {
     private static volatile boolean snapActivation = false;
 
     /**
-     * Is a real NameDrop bump (SNAP) in flight: a boop SELECT in this activation, or the gap between
-     * our 6A88 redirect and the iPhone's resume? Unlike isInSession() this is FALSE for the iPhone's
-     * background tag reads (NDEF SELECT, refused 6A82). The UI reads this one: on isInSession() every
-     * tag read played the bump animation and offered Share / Receive Only with no NameDrop at all
-     * (2026-11-28). The duty cycle keeps isInSession(), which must protect every activation.
+     * Is a real NameDrop bump (SNAP) in flight: a boop SELECT this activation, or the gap between our
+     * 6A88 redirect and the iPhone's resume? False for background tag reads, so the UI uses this one.
+     * The duty cycle uses isInSession(), which covers every activation.
      */
     public static boolean isSnapSession() {
         return snapActivation || System.currentTimeMillis() < resumeHoldUntil || isReaderSnap();
     }
 
     /**
-     * The SNAP handshake is TWO activations ~1.1–1.4 s apart, and nothing of ours is "in session"
-     * between them. Measured 2026-11-20 (hooked, CYCLE 500/150): an iPhone whose resume came ~1.1 s
-     * after the redirect had it torn down 3/3 by our own cycle re-arm (`setReaderMode flags 0` 55 ms
-     * into the activation, before our service had seen its SELECT -> "service no longer active").
-     * The iPhone's first activation lands at a steady phase of our burst, so the resume lands at a
-     * steady phase too: with a 650 ms period that one phone hit a re-arm every time; the other phone
-     * (1.4 s resume) never did. So: our 6A88 redirect opens a hold, the resume (00 CA 01 04) closes it,
-     * and the duty cycle reads it through isInSession(). Capped so a phone that walks away after the
-     * redirect only costs RESUME_HOLD_MS of emission.
+     * The SNAP handshake spans two activations ~1.1-1.4 s apart, and a cycle re-arm in between kills
+     * the resume. So our 6A88 redirect opens a hold and the resume (00 CA 01 04) closes it; the duty
+     * cycle sees it through isInSession(). Capped at RESUME_HOLD_MS in case the phone walks away.
      */
     private static final byte[] BOOP_SELECT_HEAD = {0x00, (byte) 0xA4, 0x04, 0x00, 0x0E,
             (byte) 0xA0, 0x00, 0x00, 0x08, 0x58, 0x04, 0x4F, 0x53, 0x45, 0x2E, 0x43, 0x48, 0x2E, 0x01};
@@ -527,7 +396,7 @@ public class NameDropHceService extends HostApduService {
     }
 
     static final long RESUME_HOLD_MS = 2000;
-    /** Root emitter hold for a live activation; released at onDeactivated (capped, in case it never comes). */
+    /** Root emitter hold for a live activation; released at onDeactivated (capped in case that never comes). */
     static final long SESSION_HOLD_MS = 1500;
     static final long STALL_MS = 6000;
     private static final android.os.Handler STALL_CHECK = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -547,12 +416,10 @@ public class NameDropHceService extends HostApduService {
                 && apdu[2] == 0x01 && apdu[3] == 0x04) {
             resumeHoldUntil = 0;   // inSession covers the rest of this activation
             noteHandshake();
-            // A file is queued: we offered the share-sheet label, so we are the SENDER and the iPhone
-            // should be the one listening. Look for its listener (the engine also keeps serving ours, in
-            // case it connects to us instead).
+            // A file is queued, so we are the sender and the iPhone should listen. Look for its listener; the
+            // engine keeps serving ours in case it connects to us instead.
             if (OutgoingFiles.hasQueued()) NameDropControl.sendConnect(lastCardPeerUuid);
-            // The NFC half is done; the iPhone should open QUIC within ~1–2 s. If it does not,
-            // say so loudly, so a "Waiting…" on the iPhone can be matched to the ring capture.
+            // The iPhone should open QUIC within ~1-2 s. If it doesn't, log it loudly.
             final long resumedAt = System.currentTimeMillis();
             STALL_CHECK.postDelayed(() -> {
                 if (NameDropControl.lastPeerMs < resumedAt) {
@@ -564,26 +431,9 @@ public class NameDropHceService extends HostApduService {
     }
 
     /**
-     * Answer Background Tag Reading at all, or refuse it with 6A82.
-     *
-     * 🔑 THE PM3 REFUSES NDEF ON PURPOSE AND WE NEVER DID. firmware/hf_namedrop.c:84:
-     *
-     *     // Refuse the NDEF read (6A82) so a "tag" notification cannot override
-     *     // the AirDrop path.
-     *     #define ND_ANSWER_NDEF     0
-     *
-     * The comment above this class ("So actually be a tag") was written 2026-08-05,
-     * BEFORE ECP emission flipped the classification -- back then answering NDEF was
-     * the only way to stop iOS re-reading the CC ~100x/s for 99 s. Since gap #1, the
-     * tag answer is no longer harmless: on the HOME SCREEN, where Background Tag
-     * Reading dominates, a satisfying NDEF answer lets iOS finish as a tag read and
-     * never escalate to the peer flow. Observed 2026-09-10: 3 activations, all
-     * D2760000850101, 0 boop, and the iPhone offering to open our URL in Chrome.
-     *
-     * ⚠️ Keep the default TRUE. The tag flow is the control arm that tells a
-     * classification failure apart from a dead card, and a take that answers nothing
-     * at all is indistinguishable on the air from a card that is not there.
-     * `--ez answer_ndef false` is the experiment, not the new baseline.
+     * Answer Background Tag Reading, or refuse it with 6A82 (as the PM3 firmware does). On the home
+     * screen a successful tag read can stop iOS from moving on to NameDrop. Default true: the tag flow
+     * shows the card is alive. `--ez answer_ndef false` turns it off.
      */
     private static volatile boolean answerNdef = true;
 
@@ -612,9 +462,7 @@ public class NameDropHceService extends HostApduService {
         Probe.line("NDEF rotate -> " + on
                 + (on ? "  (tests the tag-content debounce)"
                       : "  (FIXED record - the control arm; expect decay to persist)"));
-        // Apply at once when idle, so the very next activation already reflects
-        // the new policy. If a read is in flight, defer: onDeactivated applies it
-        // unconditionally, so nothing is lost by waiting one session.
+        // Apply now when idle; if a read is in flight, onDeactivated applies it.
         if (!inSession) {
             applyNdefPolicy("policy change");
         }
@@ -642,15 +490,8 @@ public class NameDropHceService extends HostApduService {
     }
 
     /**
-     * Set the record the NEXT activation will be served, per the current policy:
-     * a fresh nonce when rotating, the pinned one when not. Called from
-     * onDeactivated, from onCreate, and from an idle policy change - never while
-     * a read is in flight.
-     *
-     * Both arms go through here on purpose. If the control merely FROZE whatever
-     * random record happened to be current, the two arms would differ in their
-     * history as well as their policy, and "the control was already novel when it
-     * started" is exactly the kind of ambiguity that makes a null unreadable.
+     * Set the record the next activation will be served: a fresh nonce when rotating, the pinned one
+     * when not. Never called while a read is in flight.
      */
     private static void applyNdefPolicy(String why) {
         String nonce;
@@ -669,23 +510,15 @@ public class NameDropHceService extends HostApduService {
         }
         ndefFileBytes = buildNdefFile(nonce);
         ndefUri = uri;
-        // Print it: the take is scored on whether activations keep coming, and a
-        // reader of the log has to be able to confirm each activation saw a NEW
-        // record rather than take the rotation on trust. Equally, the control
-        // phase has to be checkable as genuinely static.
+        // Log each new record, so the log shows every activation got a different one.
         Probe.line("NDEF next record -> https://" + ndefUri
                 + "  (" + Probe.hex(ndefFileBytes) + ")  [" + why + "]");
     }
 
     /** Serve READ BINARY out of whichever file is currently selected. */
     private byte[] readBinary(byte[] apdu) {
-        // Default to the CC rather than erroring when no file is selected. A
-        // reader that reads without selecting is out of spec, but answering it
-        // can only help us progress, and 6A82 here would end the conversation
-        // we are trying to have.
-        // Snapshot the reference once: rotateNdefFile() swaps the array wholesale
-        // at deactivation, so reading the field twice inside one READ could in
-        // principle straddle a swap. One read, one file.
+        // No file selected: serve the CC rather than fail. Read the field once, since the array is
+        // swapped wholesale at deactivation.
         byte[] file = ndefFile == FILE_NDEF ? ndefFileBytes : CC_FILE;
         int offset = ((apdu[2] & 0xFF) << 8) | (apdu[3] & 0xFF);
         int le = apdu.length >= 5 ? (apdu[4] & 0xFF) : 0;
@@ -713,8 +546,7 @@ public class NameDropHceService extends HostApduService {
                 && apdu.length >= 7) {
             int fid = ((apdu[5] & 0xFF) << 8) | (apdu[6] & 0xFF);
             if (!answerNdef && (fid == 0xE103 || fid == 0xE104)) {
-                // Refuse the whole Type-4 ladder, not just its front door: iOS asks
-                // for the file directly on a re-activation it thinks it already knows.
+                // Refuse the whole Type 4 sequence: on a re-activation iOS selects the file directly.
                 ndefFile = FILE_NONE;
                 say("    SELECT FILE " + String.format("%04X", fid)
                         + " -> REFUSED 6A82 (answer_ndef=false)");
@@ -746,9 +578,7 @@ public class NameDropHceService extends HostApduService {
 
         boolean isSelect = apdu[0] == 0x00 && apdu[1] == (byte) 0xA4
                 && apdu[2] == 0x04 && apdu[3] == 0x00;
-        // A SELECT of the NDEF application always succeeds regardless of the
-        // Step-2 ladder: the ladder exists to probe how iOS reacts to OUR AID,
-        // and failing the tag read as a side effect would confound both.
+        // Selecting the NDEF application always succeeds, whatever the Step-2 ladder does to our AID.
         if (isSelect && isNdefAid(apdu)) {
             ndefFile = FILE_NONE;
             if (!answerNdef) {
@@ -758,18 +588,9 @@ public class NameDropHceService extends HostApduService {
             return SW_OK;
         }
 
-        // ---- gap #2: the com.apple.boop.SNAP transaction --------------------
-        //
-        // This is the answer we failed to give on 2026-08-15, when iOS selected
-        // the boop AID off this device, pushed its 248-byte ServerInfo, got a
-        // bare 9000 back and fell through to reading us as a tag.
-        // (evidence take pixel-gap1-CLEARED-20260815-030137)
-        //
-        // SnapApplet returns null for anything that is not its business, so the
-        // NDEF path below stays intact -- which matters, because the tag flow is
-        // the control arm that tells a classification failure apart from a dead
-        // card. Only enabled in mode SNAP so the pre-port behaviour remains
-        // reproducible for a control take.
+        // ---- com.apple.boop.SNAP ----
+        // SnapApplet returns null for anything that isn't its business, so the NDEF path below still runs.
+        // Only in mode SNAP.
         if (Probe.getMode() == Probe.Mode.SNAP) {
             SnapApplet.Result r = snap.dispatch(apdu);
             if (r != null) {

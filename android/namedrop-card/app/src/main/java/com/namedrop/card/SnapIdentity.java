@@ -5,21 +5,15 @@ import java.util.UUID;
 import java.util.function.Consumer;
 
 /**
- * Our SNAP key-2 `bonjourListenerUUID`: the `_asquic._udp` instance an iPhone resolves after a bump.
- * Fixed (SnapBlobs.LISTENER_UUID) unless `rotate` is on; then EVERY handshake gets a fresh one
- * (2026-11-29).
+ * Our SNAP key-2 `bonjourListenerUUID`: the `_asquic._udp` instance an iPhone resolves after a
+ * bump. Fixed (SnapBlobs.LISTENER_UUID) unless `rotate` is on; then every handshake gets a new one.
  *
- * Why. With one UUID forever, an iPhone that had just exchanged with us still held our SRV/AAAA in its
- * mDNS cache. On the next bump it "resolved" us in 0.010 s, before its AWDL path to us was back up,
- * got `No network route`, gave up after 2 s and sat on "Waiting…" (evidence take pixel-post-exchange-
- * silence-20261129/, run 8). A live resolve takes ~0.6 s and lands on awdl0. iOS never meets this
- * because its own instance UUID and SRV host are new per bump. So we do the same, and the engine
- * announces a UUID only from the handshake that handed it out: an iPhone that had already left our
- * link cannot have cached it, so its lookup must go live.
+ * With a fixed UUID, an iPhone that had just exchanged with us still had our records cached, so it
+ * "resolved" us instantly before its link was back up, and failed. iOS uses a new UUID per bump,
+ * and so do we, announcing it only from the handshake that handed it out.
  *
- * Kept free of android.* so SnapApplet/SnapReader stay desktop-testable. Rotation is off by default,
- * which keeps scripts/test-snap-applet.py byte-identical; NameDropControl turns it on while the engine
- * runs and sets `onNew` to tell the engine what to announce.
+ * No android.* imports, so SnapApplet/SnapReader stay desktop-testable. Rotation is off by default
+ * (the replay tests need fixed output); NameDropControl turns it on and sets `onNew`.
  */
 public final class SnapIdentity {
 

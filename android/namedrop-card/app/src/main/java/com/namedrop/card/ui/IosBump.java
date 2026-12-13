@@ -10,15 +10,14 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * The iOS-look bump animation's state machine, shared by the app's HomeScreen and the always-on
- * overlay that plays it over any other app (BumpOverlay). Moved out of HomeScreen 2026-12-06,
- * behaviour unchanged. It owns a NameDropView and drives it from what the card and the engine report:
- *   SNAP starts (boop SELECT / our reader)   -> onBumpStarted (the charge); tag reads: nothing
- *   redirect (6A88), either role             -> expectHandshakeAt (aim the climb)
- *   handshake (resume), either role          -> onHandshakeComplete (finish the climb, pop)
- *   SNAP over with no handshake              -> onBumpFizzled (partial glow, sinks back)
+ * The iOS-style bump animation's state machine, shared by HomeScreen and the always-on overlay
+ * (BumpOverlay). It drives a NameDropView from what the card and engine report:
+ *   SNAP starts (boop SELECT / our reader)   -> onBumpStarted; tag reads: nothing
+ *   redirect (6A88), either role             -> expectHandshakeAt
+ *   handshake (resume), either role          -> onHandshakeComplete
+ *   SNAP over with no handshake              -> onBumpFizzled
  *   a new SNAP while it is sinking           -> onBumpContinued
- *   PEER (iPhone tapped Share, QUIC is up)    -> onHandshakeComplete if not yet
+ *   PEER (iPhone tapped Share, QUIC is up)   -> onHandshakeComplete if not yet
  *   RECEIVED / failed()                      -> onCardReceived / onFailed
  */
 public final class IosBump {
@@ -69,15 +68,15 @@ public final class IosBump {
     }
 
     /**
-     * The iPhone glows on hearing our NameDrop frame, then activates us ~165–195 ms later (run 3,
-     * 2026-11-29); our first sign of it is that activation. Start our charge this far back to match.
+     * The iPhone glows on hearing our NameDrop frame and activates us ~165-195 ms later, so back-date
+     * our charge by this much.
      */
     private static final long IOS_LEAD_MS = 180;
     /** A SNAP attempt counts as broken off once no SNAP state has been live for this long. */
     private static final long IOS_FIZZLE_GRACE_MS = 300;
     /**
-     * The resume lands this long after the redirect, in both roles: card 0.93 / 1.10 s, reader
-     * 1.17 / 1.11 s (2026-11-29 18:50). The glow is aimed to arrive just under the top then.
+     * The resume lands about this long after the redirect, in both roles; the glow aims to arrive just
+     * under the top then.
      */
     private static final long REDIRECT_TO_HANDSHAKE_MS = 1050;
     /** No QUIC within this long after the bump: the iPhone never tapped Share (or gave up). */
@@ -104,10 +103,8 @@ public final class IosBump {
     private long receivedAt, peerAt;
     private boolean awaitingCard;
     /**
-     * We are the sender (our reader caught the iPhone) and our /Ask or /Exchange is waiting on the
-     * iPhone, which holds the reply until its user taps Share. That can take far longer than
-     * IOS_GIVE_UP_MS (24.4 s on 2026-12-02: we showed "Sharing Cancelled", then the card landed).
-     * While it is set we wait for the engine's own outcome (NameDropSender times out at 60 s).
+     * We are the sender and our /Ask or /Exchange is waiting until the iPhone's user taps Share, which
+     * can take longer than IOS_GIVE_UP_MS. While set, wait for the engine's outcome (60 s timeout).
      */
     private long sendWaitingSince;
 
@@ -117,17 +114,12 @@ public final class IosBump {
         this.me = me;
         this.events = events;
         view = new com.namedrop.ui.NameDropView(c);
-        // The charge clock starts at the boop SELECT minus IOS_LEAD_MS, and the SNAP resume lands
-        // ~1.0 s after that SELECT (1.01 / 1.04 s, 2026-11-28), i.e. ~1.2 s into the charge. The glow
-        // never tops out before the handshake (NameDropView.approach): it slows near the top, and the
-        // handshake (pushed from the HCE service the moment the resume arrives) finishes the climb
-        // and pops on arrival. 0.9 s left it waiting at the top ~0.5 s (user, 2026-11-29).
+        // The charge starts at the boop SELECT minus IOS_LEAD_MS, and the resume lands ~1.2 s into it.
+        // The glow never tops out before the handshake, which then finishes the climb and pops.
         view.setChargeSeconds(1.15f);
         view.setListener(new com.namedrop.ui.NameDropUi.Listener() {
-            // As on an iPhone: the poster asks Receive Only / Share and keeps asking until tapped.
-            // Their card is shown (with Done) only once both the tap and the card have happened.
-            // The engine has already answered /Exchange with our card either way: the choice is
-            // cosmetic for now.
+            // As on an iPhone: the poster asks Receive Only / Share until tapped, and shows their card (with
+            // Done) once both the tap and the card have happened.
             @Override public void onShare() { chose(true); }
             @Override public void onReceiveOnly() { chose(false); }
             @Override public void onCancel() { view.dismiss(); }
@@ -227,8 +219,7 @@ public final class IosBump {
                 }
                 break;
             case "NOCARD":
-                // The iPhone's /Exchange carried only a TransferID: its user chose Receive Only.
-                // The exchange is over: stop waiting (and keep the give-up timer off it).
+                // The iPhone's /Exchange carried only a TransferID: its user chose Receive Only. Stop waiting.
                 peerNoCard = true;
                 awaitingCard = false;
                 sendWaitingSince = 0;
@@ -237,9 +228,8 @@ public final class IosBump {
                 break;
             case "SEND":
                 if (detail.startsWith("connecting")) sendWaitingSince = now;
-                // "done … exchange=200" comes ~40 ms BEFORE its RECEIVED: keep waiting until RECEIVED,
-                // or the give-up fires in that gap (2026-12-02 22:32:57, "Sharing Cancelled" with the
-                // card already in). Any other outcome ends the wait.
+                // "done … exchange=200" arrives ~40 ms before its RECEIVED, so keep waiting for RECEIVED.
+                // Any other outcome ends the wait.
                 else if (detail.startsWith("failed")
                         || (detail.startsWith("done") && !detail.contains("exchange=200"))) sendWaitingSince = 0;
                 break;
@@ -277,8 +267,8 @@ public final class IosBump {
             return;
         }
         if (sess) lastSnapAt = now;
-        // Glow only when NameDrop itself starts: the iPhone's boop SELECT, or our reader catching an
-        // iPhone. NOT on a plain tag read: there the iPhone does not glow at all (user, 2026-11-29).
+        // Glow only when NameDrop itself starts (the boop SELECT, or our reader catching an iPhone), not on
+        // a plain tag read: the iPhone doesn't glow then either.
         if (sess && !view.isActive() && bumpAt == 0) {
             bumpAt = now;
             handshake = false;
@@ -293,9 +283,8 @@ public final class IosBump {
                 // The fast path: a still is ready, so the glow starts this frame.
                 view.onBumpStarted(ready, iosCard(me.get()), startAt);
             } else {
-                // No still yet (the overlay over another app): start LIVE now, light and dim over the
-                // screen behind, and fade the still in when it lands (~0.45 s, well before the pop),
-                // so the charge runs its full length from the moment of contact (user, 2026-12-06).
+                // No still yet (the overlay over another app): start live over the screen behind and fade the
+                // still in when it arrives, so the charge runs from the moment of contact.
                 view.onBumpStarted(null, iosCard(me.get()), startAt);
                 stills.capture(still -> {
                     if (bumpAt != 0 && still != null) view.updateStill(still);
@@ -315,8 +304,7 @@ public final class IosBump {
         }
         if (newRedirect && bumpAt > 0 && !handshake)
             view.expectHandshakeAt(src.lastRedirectAt() + REDIRECT_TO_HANDSHAKE_MS);
-        // NameDrop started but broke off before the handshake (the session and its resume hold are
-        // over): the partial glow, as on the iPhone.
+        // NameDrop started but broke off before the handshake: the partial glow, as on the iPhone.
         if (bumpAt > 0 && !handshake && !fizzled && !sess && now - lastSnapAt > IOS_FIZZLE_GRACE_MS) {
             fizzled = true;
             view.onBumpFizzled();

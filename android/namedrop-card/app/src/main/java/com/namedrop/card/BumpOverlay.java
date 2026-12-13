@@ -21,17 +21,14 @@ import java.nio.ByteOrder;
 import java.util.function.Consumer;
 
 /**
- * The bump animation over ANY app (always-on, 2026-12-06): the same iOS-look glow and contact poster
- * as the app's home screen, in a full-screen TYPE_APPLICATION_OVERLAY window that exists only while a
- * bump is animating. Needs "Display over other apps" (SYSTEM_ALERT_WINDOW); without it a bump in the
- * background still exchanges cards, and a notification says so.
+ * The bump animation over any app: the same glow and contact poster as the home screen, in a
+ * full-screen TYPE_APPLICATION_OVERLAY window that exists only while a bump is animating. Needs
+ * "Display over other apps"; without it a background bump still exchanges cards, and a
+ * notification says so. Skipped while our own Activity is showing.
  *
- * Skipped while our own Activity is on screen: HomeScreen plays it there.
- *
- * The still behind the glow: an app cannot read another app's pixels, so the root Engine takes it
- * (`still <path> <uid>` on its stdin -> /system/bin/screencap, raw RGBA, no PNG encode) at the boop
- * SELECT. The glow starts when the still lands (the charge clock is already running from the
- * SELECT, so it catches up); if none comes within STILL_TIMEOUT_MS it starts without one.
+ * Only root can read another app's pixels, so the Engine takes the still behind the glow
+ * (`still <path> <uid>` -> screencap, raw RGBA) at the boop SELECT. The glow starts when it
+ * arrives, or without it after STILL_TIMEOUT_MS.
  */
 final class BumpOverlay {
     private static final long STILL_TIMEOUT_MS = 900;
@@ -102,10 +99,9 @@ final class BumpOverlay {
         ios.view().setBlurBehind(this::blurBehind);
     }
 
-    // ---- a fake bump, to check the window and the still without an iPhone ----------------------
+    // ---- a fake bump, to check the window and still without an iPhone ----
     //   adb shell am broadcast -p com.namedrop.card -a com.namedrop.card.SET_MODE --es mode overlay_demo
-    // The SNAP session is "live" for 1.1 s and the handshake lands at 1.0 s; the poster then waits for a
-    // tap (or gives up after 20 s). Needs the service running and another app on screen.
+    // Needs the service running and another app on screen.
     private static volatile long demoSessUntil, demoUntil;
     private static volatile long demoHandshakes;
 

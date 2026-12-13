@@ -44,11 +44,10 @@ android {
     }
 }
 
-// The native NameDrop receiver (QUIC + HTTP/3 on mosey0), replacing the Termux aioquic server.
-// Flupke 0.9.4 (built against kwik 0.10.8) on kwik 0.12.1 + agent15 4.0: 0.10.x parses only the FIRST
-// packet of a datagram before a connection exists, so a ClientHello split into two coalesced Initials
-// never completes. 0.12.1 loops over the datagram.
-// All LGPL-3.0 except dd-plist (MIT). Kept OUT of SnapApplet's imports (desktop replay test).
+// The NameDrop receiver (QUIC + HTTP/3 on mosey0). Flupke 0.9.4 on kwik 0.12.1 + agent15 4.0:
+// kwik 0.10.x parses only the first packet of a datagram before a connection exists, so a
+// ClientHello split across two coalesced Initials never completes.
+// All LGPL-3.0 except dd-plist (MIT). Keep them out of SnapApplet's imports (desktop replay test).
 dependencies {
     // Kwik 0.12.1 with the ADVERTISED max_udp_payload_size lowered 1500 -> 1350: mosey0 (MTU 1450)
     // cannot carry a full-size AWDL packet from an iPhone, so /Ask never arrives (kwik-patch/README.md).

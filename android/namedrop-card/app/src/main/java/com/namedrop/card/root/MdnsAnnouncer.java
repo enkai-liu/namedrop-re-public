@@ -12,21 +12,15 @@ import java.util.Arrays;
 import java.util.Enumeration;
 
 /**
- * Announce our `_asquic._udp` listener (and, with an HTTPS port, `_airdrop._tcp`) on mosey0 every 2 s, multicast, from port 5353 — the trigger
- * that makes a bumped iPhone open QUIC to us (project notes). The in-app copy of
- * android/mosey-start/MdnsAnnounce.java, with two changes:
- *  - the AAAA is re-read before every send: mosey0's link-local rotates, even mid-session
- *    (the project notes), and a stale AAAA sends the iPhone to an address we no longer hold;
- *  - multicast only. Unicast announcements fail ENETUNREACH and multicast alone suffices.
- * ⚠️ Sent FROM port 5353 (RFC 6762 §6.7): from an ephemeral port every response is discarded.
+ * Announce our `_asquic._udp` listener (and, with an HTTPS port, `_airdrop._tcp`) on mosey0 every
+ * 2 s by multicast, which is what makes a bumped iPhone open QUIC to us.
+ *  - The AAAA is re-read before every send: mosey0's link-local can change mid-session.
+ *  - Sent from port 5353 (RFC 6762 §6.7); responses from any other port are discarded.
  */
 final class MdnsAnnouncer extends Thread {
     /**
-     * The instance we announce. Null = announce nothing. Since 2026-11-29 it changes per NFC handshake
-     * (SnapIdentity): the app sends `announce <uuid>` and we goodbye the old one (TTL 0) and announce
-     * the new one at once. An iPhone that cached our records from a finished exchange "resolved" us
-     * instantly with no route and sat on "Waiting…"; a name first heard after the handshake cannot be
-     * cached (evidence take pixel-post-exchange-silence-20261129, run 8).
+     * The instance we announce; null = nothing. Changes per NFC handshake (SnapIdentity): on
+     * `announce <uuid>` we send a goodbye (TTL 0) for the old one and announce the new one at once.
      */
     private volatile String uuid;
     private volatile String pending;
@@ -39,11 +33,11 @@ final class MdnsAnnouncer extends Thread {
 
     /**
      * TXT flags for `_airdrop._tcp`: 0x3FB, the macOS defaultSFNodeFlags (includes SUPPORTS_DVZIP,
-     * which we decode). A real iPhone receiver advertised 0x33FF (the project notes).
+     * which we decode). A real iPhone receiver advertised 0x33FF.
      */
     static final int AIRDROP_FLAGS = 0x3FB;
 
-    /** airdropPort 0 = announce `_asquic._udp` only (the NameDrop-only behaviour before 2026-11-22). */
+    /** airdropPort 0 = announce `_asquic._udp` only (NameDrop only). */
     /** uuid may be null: announce nothing until switchTo(). */
     MdnsAnnouncer(String uuid, String ifname, int port, int airdropPort) {
         super("mdns-announce");
@@ -170,9 +164,7 @@ final class MdnsAnnouncer extends Thread {
             while (running) {
                 ni = NetworkInterface.getByName(ifname);
                 byte[] ll = ni == null ? null : linkLocal(ni);
-                // The Engine re-raises a dropped mosey0 (relink): that is a NEW interface with a new
-                // index. The socket's multicast interface and the group's scope were pinned to the old
-                // one, so every announcement went nowhere, silently, until a Stop/Start (2026-12-06).
+                // A re-raised mosey0 is a new interface with a new index; re-pin the socket to it.
                 if (ni != null && ni.getIndex() != ifindex) {
                     Os.setsockoptInt(fd, OsConstants.IPPROTO_IPV6, OsConstants.IPV6_MULTICAST_IF, ni.getIndex());
                     group = Inet6Address.getByAddress(null, InetAddress.getByName("ff02::fb").getAddress(), ni);

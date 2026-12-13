@@ -17,21 +17,19 @@ import java.util.Base64;
 import tech.kwik.core.server.ServerConnector;
 
 /**
- * The root half of "engage NameDrop": everything android/mosey-start/hold-bump-device.sh did, in
- * one process the app starts and owns.
+ * The root half of "engage NameDrop", one process the app starts and owns:
  *
  *   su -c 'CLASSPATH=<apk> app_process /system/bin com.namedrop.card.root.Engine'
  *
- * 1. check the bundled TLS identity is the one the NFC card hands out (cert key == SNAP key 1)
- * 2. raise mosey0 via IMoseyService.start (the link lives as long as this process holds the token)
- * 3. route it: `ip -6 rule add pref 9999 oif mosey0 lookup <its table>` (else every reply is
+ * 1. check the bundled TLS key is SNAP key 1 in the ServerInfo the card hands out
+ * 2. raise mosey0 via IMoseyService.start (the link lives while we hold the token)
+ * 3. route it: `ip -6 rule add pref 9999 oif mosey0 lookup <its table>` (else replies fail with
  *    ENETUNREACH and the iPhone shows "Error sharing")
  * 4. start the QUIC/HTTP/3 receiver on [::]:60192
  * 5. announce `<uuid>._asquic._udp` on mosey0 every 2 s
  *
- * Protocol with the app: one `ENGINE <TAG> <detail>` line per event on stdout (other stdout lines
- * are library logging). The app writes `stop` to stdin to shut down; stdin EOF (the app died) does
- * the same, so the link and the routing rule never outlive the app.
+ * Talks to the app with one `ENGINE <TAG> <detail>` line per event on stdout. `stop` on stdin, or
+ * stdin EOF (the app died), shuts down, so the link and routing rule never outlive the app.
  */
 public final class Engine {
     static final String IFACE = "mosey0";
@@ -122,9 +120,8 @@ public final class Engine {
     private static volatile String connecting;
 
     /**
-     * We completed SNAP as the READER (the app's SnapReader): the iPhone is the card, and it waits for
-     * US to connect to its own `_asquic` listener (sharingd "Starting AirDrop Near Field Server",
-     * 2026-11-29 run 6). Find its announcement on mosey0, then run /Hello /Ask /Exchange at it.
+     * We completed SNAP as the reader (SnapReader), so the iPhone is the card and waits for us to
+     * connect to its `_asquic` listener. Find it on mosey0 and run /Hello /Ask /Exchange.
      */
     static void connect(String uuid) {
         if (uuid.isEmpty() || tlsKeys == null) {
@@ -182,8 +179,8 @@ public final class Engine {
         t.start();
     }
     /**
-     * Files queued to SEND over NFC-initiated AirDrop (the app's `sendfile` lines). While non-empty, a
-     * bump that ends with the iPhone listening (connect) runs /Ask + /Upload instead of /Exchange.
+     * Files queued to send (the app's `sendfile` lines). While non-empty, a bump that ends with the
+     * iPhone listening runs /Ask + /Upload instead of /Exchange.
      */
     static final java.util.List<com.namedrop.card.h3.AirDropSend.Item> OUTGOING =
             new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -213,16 +210,13 @@ public final class Engine {
     static final String NO_AIRDROP_TCP = "/data/local/tmp/namedrop/no-airdrop-tcp";
     private static boolean ruleAdded;
     private static volatile boolean stopped;
-    // Rolling mosey0 capture for the whole session, so the next stall comes with its packets
-    // (2026-11-20: 2 of 12 handshakes ended with the iPhone on the link and no QUIC, neither
-    // captured). 3 x 4 MB ring at /data/local/tmp/namedrop/ring.pcap{0,1,2}; pull it after a STALL.
+    // Rolling mosey0 capture for the session, so a stall comes with its packets.
+    // 3 x 4 MB ring at /data/local/tmp/namedrop/ring.pcap{0,1,2}.
     static final String RING = "/data/local/tmp/namedrop/ring.pcap";
     private static Process ring;
     /**
-     * `logcat -f` of mosey_daemon (2026-12-06). Logcat's main buffer holds ~1 min, and twice a stall on
-     * mosey0 (our packets not reaching the iPhone while its packets reach us) had rolled out of it before
-     * anyone looked. mosey_daemon logs AWDL sync/master changes, peers and neighbour entries: the leading
-     * suspect. ~10 KB/s on a busy channel, so it gets its own rotating file, not namedrop.log (2 x 2 MB).
+     * `logcat -f` of mosey_daemon (AWDL sync, peers, neighbours) into its own rotating file, since the
+     * main logcat buffer only holds about a minute.
      */
     private static Process moseyLog;
     static final String MOSEY_LOG = "/data/local/tmp/namedrop/mosey.log";
@@ -273,10 +267,9 @@ public final class Engine {
         return top;
     }
 
-    // ---- a still of the screen for the always-on overlay (BumpOverlay) ----------------------------
-    // An app cannot read another app's pixels; root can. `still <path> <uid>`: screencap writes raw
-    // RGBA (no PNG encode, ~100 ms) to <path>.tmp, owned by <uid>, then renames it into place.
-    // Answers `STILL ok <path> <ms>` or `STILL failed <why>`. Off the stdin thread.
+    // ---- screen stills for the always-on overlay (BumpOverlay) ----
+    // Only root can read another app's pixels. `still <path> <uid>`: screencap raw RGBA to <path>.tmp,
+    // owned by <uid>, then rename into place. Answers `STILL ok <path> <ms>` or `STILL failed <why>`.
     private static final java.util.concurrent.ExecutorService STILLS =
             java.util.concurrent.Executors.newSingleThreadExecutor();
 
@@ -310,12 +303,10 @@ public final class Engine {
     /** The NFC hook (the LSPosed module, below) is rewriting discovery: hooked timing. */
     private static volatile boolean hookActive;
 
-    // ---- the ECP emit cycle, run here as uid 0 (always-on step 1, the project notes) --
-    // Opt-in: `touch /data/local/tmp/namedrop/root-emit`. Without the file the app's Activity drives
-    // the cycle as before. With it, the Engine owns reader mode (a uid-0 caller is never reset when
-    // our app leaves the foreground), and the app stops touching reader mode once it reads
-    // `ENGINE EMITTER started`. Timing follows the hook: hooked 500/300 (the card answers during
-    // bursts), unhooked 500/2000 (the OFF window is the only card time) -- NameDropControl's values.
+    // ---- the ECP emit cycle, run as uid 0 ----
+    // Opt-in: `touch /data/local/tmp/namedrop/root-emit`. Then the Engine owns reader mode (uid 0 isn't
+    // reset when the app leaves the foreground), and the app stops touching it after
+    // `ENGINE EMITTER started`. Timing: hooked 500/300, unhooked 500/2000 (NameDropControl's values).
     static final String ROOT_EMIT = "/data/local/tmp/namedrop/root-emit";
     private static RootEmitter emitter;
 
@@ -342,32 +333,26 @@ public final class Engine {
         }
     }
 
-    // ---- the NFC coexist hook: the LSPosed module (xposed/NfcCoexistModule + cpp/nd_nfc_hook.cpp) --
-    // Loaded into com.google.android.nfc by LSPosed at boot, so the card can emit ECP AND stay an HCE
-    // card at once (PM3: 0/39 -> 37/37 answered). It acts only while debug.namedrop.hook=1. We arm
-    // it, then read its NDHOOK logcat lines: "rewrite ok" = active. Optional: without the module the
-    // app stays on the unhooked CYCLE 500/2000 timing.
+    // ---- the NFC coexist hook (xposed/NfcCoexistModule + cpp/nd_nfc_hook.cpp) ----
+    // LSPosed loads it into com.google.android.nfc so the phone can emit ECP and stay an HCE card at
+    // once. It acts only while debug.namedrop.hook=1; its "rewrite ok" log line means it's active.
+    // Optional: without it the app uses the unhooked 500/2000 timing.
     static final String HOOK_PROP = "debug.namedrop.hook";
     static final long MODULE_TIMEOUT_MS = 8_000;
     private static Process moduleLog;
     private static volatile boolean moduleArmed, modulePresent;
 
     /**
-     * Could an LSPosed module be running in the NFC service at all? Only if LSPosed is installed,
-     * and LSPosed is a Magisk module (/data/adb/modules/<id>: "lsposed" in most forks, "zygisk_vector" in Vector).
-     * Without this check every Start waited the full MODULE_TIMEOUT_MS for a module that is not
-     * installed, and the first ~10 s of bumps ran on the slow unhooked cycle (2026-11-29: 4/4 starts,
-     * hook live 9.4-9.9 s after READY; the first tries in that window were all tag reads).
-     * ⚠️ Not the NFC service's memory map: it maps our base.apk anyway (it reads our HCE service's
-     * metadata from it), and LSPosed would load our native lib straight out of that same APK.
-     * Unknown (the listing failed) counts as present, so the old wait still covers it.
+     * Is LSPosed installed (a Magisk module named "lsposed", or "zygisk_vector" in Vector)? Without it,
+     * skip the module wait. The NFC service's memory map is no use here: it maps our APK anyway.
+     * Unknown counts as present.
      */
     private static boolean moduleMaybeLoaded() {
         try {
             String mods = sh("ls /data/adb/modules/ && echo __OK__");
             if (!mods.contains("__OK__")) return true;
             String m = mods.toLowerCase(java.util.Locale.ROOT);
-            // JingMatrix's fork renamed itself Vector in v2.0 (module id zygisk_vector).
+            // JingMatrix's fork was renamed Vector in v2.0 (module id zygisk_vector).
             return m.contains("lsposed") || m.contains("vector");
         } catch (Exception e) {
             return true;
@@ -384,11 +369,7 @@ public final class Engine {
             Process lc = new ProcessBuilder("logcat", "-v", "brief", "-T", since, "-s", "NDHOOK:I")
                     .redirectErrorStream(true).start();
             moduleLog = lc;
-            // Reset first (2026-12-06). The module logs "armed" (and resets its counters) only when it
-            // SEES the switch change, at an enableDiscovery call. An Engine killed without its shutdown
-            // (an app reinstall) leaves the prop at 1, and a quick restart sets 1 again: the module saw
-            // no change and stayed silent.
-            // The app's cycle makes enableDiscovery calls every few hundred ms while the screen is on.
+            // Reset first: the module only notices a change of the switch, and a killed Engine leaves it at 1.
             sh("setprop " + HOOK_PROP + " 0");
             emit("HOOK", "arming the LSPosed module (" + HOOK_PROP + "=1) once the screen is on");
             Thread rd = new Thread(() -> readModuleLog(lc), "module-log");
@@ -399,21 +380,15 @@ public final class Engine {
             disarmModule();
             return;
         }
-        // The module notices the switch only at an enableDiscovery call, and the NFC stack makes none
-        // with the screen off. Flipping 0 -> 1 then is invisible to it: no fresh "armed", its counters
-        // carried over, and the Engine sat on unhooked timing after the unlock (2026-12-06 17:45).
-        // So: wait for the screen on + unlocked (the app's cycle then calls enableDiscovery every few
-        // hundred ms), let the module see 0, then 1, then start the answer timeout. Off this thread.
+        // The module sees the switch only at an enableDiscovery call, and there are none with the screen
+        // off. So wait for the screen to be on and unlocked, show it 0, then 1, then start the timeout.
         Thread arm = new Thread(() -> {
             RootEmitter gate = new RootEmitter((t, d) -> { });
             try {
                 while (!stopped && !gate.screenOk()) Thread.sleep(300);
                 if (stopped) return;
-                // Until the module answers, the cycle runs "hook pending": our frame with no gap and no card
-                // listening, so a bump then gets "Hold closer to share" (2026-12-06 18:57:47, a bump right
-                // after the first unlock). Keep the window short: flip to 1 as soon as the module has logged
-                // seeing the 0 ("disarmed", only when it last saw 1), else after ARM_SEE_ZERO_MS, enough for
-                // the cycle's enableDiscovery calls (every ~500 ms) to show it the 0. Was a flat 1.5 s.
+                // Until the module answers, bumps fail ("Hold closer to share"), so keep this short: flip to 1 once
+                // the module logs "disarmed", or after ARM_SEE_ZERO_MS.
                 long t0 = System.currentTimeMillis();
                 while (!stopped && !moduleSawZero && System.currentTimeMillis() - t0 < ARM_SEE_ZERO_MS) Thread.sleep(20);
                 if (stopped) return;
@@ -436,9 +411,8 @@ public final class Engine {
             try { Thread.sleep(MODULE_TIMEOUT_MS); } catch (InterruptedException ignored) { }
             if (stopped || hookActive) return;
             if (!modulePresent) {
-                // Our module may be loaded but silent (screen off: no enableDiscovery calls yet).
-                // Stay armed and keep listening; the module's first "rewrite ok" switches us to
-                // hooked timing (readModuleLog).
+                // The module may be loaded but silent (no enableDiscovery calls yet). Keep listening; its first
+                // "rewrite ok" switches us to hooked timing (readModuleLog).
                 emit("HOOK", "unavailable: the LSPosed module has not answered in " + MODULE_TIMEOUT_MS / 1000
                         + " s (screen off, or the module is not enabled) -- unhooked timing until it does");
             } else {
@@ -464,14 +438,12 @@ public final class Engine {
                 if (!ln.contains("NDHOOK")) continue;
                 modulePresent = true;
                 if (ln.contains("NOT hooked") || ln.contains("MISSING") || ln.contains("failed")) {
-                    // The native half is not in: rewriting would be the "rm" variant (not a card).
-                    // The module itself refuses to rewrite; say so, and stay unhooked.
+                    // Without its native half the module refuses to rewrite; report it and stay unhooked.
                     emit("HOOK", "failed: LSPosed module without its native half (" + ln.substring(ln.indexOf("NDHOOK")) + ")");
                     disarmModule();
                     return;
                 }
-                // Only the module code actually running in the NFC service counts: after an APK
-                // update it is the OLD code until the service restarts (a reboot).
+                // Only the code running in the NFC service counts: after an APK update that's the old code until reboot.
                 if (ln.contains("caps: gap")) moduleGap = true;
                 if (ln.contains("disarmed (")) moduleSawZero = true;
                 if (ln.contains("rewrite ok")) {
@@ -497,21 +469,14 @@ public final class Engine {
         if (moduleLog != null) moduleLog.destroy();
     }
 
-    // ---- gap watch: the listen-only gap must turn polling OFF ------------------------------------
-    // The app's gap is an ordinary tech-A reader mode carrying the "NDGAP\0" marker, and only the
-    // hook turns it into polling off. If the hook is live but no longer reached, the NFC service airs
-    // the marker as the frame in front of a real type-A poll: no Apple ECP, so an iPhone takes the
-    // Pixel for a payment terminal and opens Apple Wallet, and the hook's card-while-polling rewrite
-    // is gone too (no activations reach our card). Measured 2026-12-02 20:55:58: after it, every gap
-    // logged tech_mask 01/09 instead of 00, across three re-injections and an app restart, with
-    // "HOOK active" each time; five Wallet pop-ups on the iPhone (nfcd CategoryFromField=0x0). Only a
-    // reboot of the phone (a fresh NFC service) is known to clear it.
-    // So we read the NFC service's own log: after our setReaderMode with the marker, its next
-    // nfcManager_enableDiscovery must say tech_mask = 00. Three bypassed gaps in a row -> HOOK_BYPASSED,
-    // and the app drops back to the unhooked cycle, whose OFF step airs the Pixel's own "ignore" frame.
+    // ---- gap watch: the listen-only gap must turn polling off ----
+    // The gap is a tech-A reader mode carrying the "NDGAP\0" marker, which only the hook turns into
+    // "polling off". If the NFC service stops going through the hook, it airs the marker in front of
+    // a type-A poll, and the iPhone opens Apple Wallet. Only a reboot clears it. So after each gap we
+    // check the NFC service log for tech_mask = 00; three misses in a row -> HOOK_BYPASSED, and the app
+    // falls back to the unhooked cycle.
     static final String GAP_MARKER = "annotation: 4e4447415000";
-    // 3, not 2: the hook now reports "installed" before its deopt finishes (normally <1 s), so the
-    // first gap can still go around it.
+    // 3, not 2: the first gap can still slip past while the hook finishes installing.
     static final int GAP_BYPASS_LIMIT = 3;
     private static Process gapLog;
     private static volatile boolean gapBypassed;
@@ -655,8 +620,8 @@ public final class Engine {
                 emit("CAPTURE", "unavailable: " + e);   // diagnostics only; never fatal
             }
             try {
-                // threadtime = the same wall clock as namedrop.log and the ring. -r is in KB: 3 x 8 MB, about
-                // 40 min on a busy channel. No -T: the minute already in the buffer comes along too.
+                // threadtime matches namedrop.log and the ring. -r is in KB: 3 x 8 MB, about 40 min. No -T, so the
+                // minute already buffered comes along too.
                 moseyLog = new ProcessBuilder("logcat", "-v", "threadtime", "-s", "mosey_daemon:V",
                         "-f", MOSEY_LOG, "-r", "8192", "-n", "3").redirectErrorStream(true)
                         .redirectOutput(new File("/dev/null")).start();
@@ -684,8 +649,8 @@ public final class Engine {
             NameDropReceiver.onAsk = summary -> emit("ASK", summary);
             NameDropReceiver.onFilesReceived = (dir, files) -> {
                 emit("FILES", dir + " " + files);
-                // One line per file for the app, which copies it out of this root-only folder into
-                // Download/AirDrop (NameDropControl.importFile). Base64: names may hold spaces.
+                // One line per file; the app copies it into Download/AirDrop (NameDropControl.importFile).
+                // Base64 because names may contain spaces.
                 Base64.Encoder b = Base64.getEncoder();
                 for (com.namedrop.card.h3.AirDropFiles.Entry e : files) {
                     emit("FILE", b.encodeToString(e.name.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + " "
@@ -697,9 +662,8 @@ public final class Engine {
             rx = NameDropReceiver.serve(PORT, ks, pw, SnapBlobs.LISTENER_UUID, OUT);
             emit("RECEIVER", "[::]:" + PORT + " h3");
 
-            // NFC-initiated AirDrop (file send): also serve the legacy _airdrop._tcp HTTPS transport,
-            // since which one the bumped iPhone uses for a file is unmeasured (the project notes
-            // item 3). `touch /data/local/tmp/namedrop/no-airdrop-tcp` turns it off (NameDrop only).
+            // Also serve the legacy _airdrop._tcp HTTPS transport for file sends.
+            // `touch /data/local/tmp/namedrop/no-airdrop-tcp` turns it off.
             stage = "AirDrop HTTPS server";
             int adPort = 0;
             if (new File(NO_AIRDROP_TCP).exists()) {
@@ -715,16 +679,14 @@ public final class Engine {
             }
 
             stage = "mDNS announcer";
-            // Nothing announced until the app hands a listener UUID out over NFC (`announce <uuid>`):
-            // a fresh one per handshake, so no iPhone can hold it in a stale mDNS cache (SnapIdentity).
+            // Nothing is announced until the app hands out a listener UUID over NFC (`announce <uuid>`): a fresh
+            // one per handshake, so no iPhone has it in a stale mDNS cache (SnapIdentity).
             announcer = new MdnsAnnouncer(null, IFACE, PORT, adPort);
             announcer.start();
 
-            // Link watch + SELF-HEAL (2026-12-06, always-on). mosey_server can take mosey0 down while we
-            // still hold our token: seen 16:56:22 with Google's own mosey app (Quick Share's AirDrop
-            // interop) using the link at the same time. The Engine kept announcing nothing ("no
-            // link-local") and a bump got through NFC but could not exchange cards. Now: gone (or no
-            // link-local) for > 1.5 s -> re-raise it, re-route, restart the capture; backoff to 30 s.
+            // Link watch: mosey_server can take mosey0 down while we hold our token (e.g. when Quick Share
+            // uses it too). Gone or without a link-local for > 1.5 s -> re-raise, re-route, restart the
+            // capture; back off up to 30 s.
             Thread watch = new Thread(() -> {
                 boolean up = true;
                 long downSince = 0, nextTry = 0, backoff = 2000;
@@ -772,8 +734,7 @@ public final class Engine {
             startHook();
             startGapWatch();
         } catch (Throwable t) {
-            // Name the step and the throwing frame: a bare "java.lang.NullPointerException" from
-            // the app's screen is otherwise untraceable without adb.
+            // Name the step and the throwing frame, so an error on the app's screen is traceable without adb.
             emit("ERROR", "during " + stage + ": " + t + " (at " + where(t) + ")");
             shutdown("startup failed");
             System.exit(2);

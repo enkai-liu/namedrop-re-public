@@ -4,21 +4,11 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /**
- * Makes the adb-set take configuration survive a process restart.
+ * Makes the adb-set configuration (ModeReceiver's statics) survive a process restart.
  *
- * 🔑 WHY (2026-11-15): every knob ModeReceiver sets is a static in memory. Setting up
- * split screen (Quick Share receive + this app) removed our task, Android killed the
- * process (`exit-info: USER REQUESTED / REMOVE TASK`), and the relaunch came up on
- * defaults — emitter OFF (no glow) and answer_ndef TRUE (the iPhone offered our
- * example.com URI). Nothing in the take said so; it read like a regression.
- *
- * ModeReceiver calls save() after every broadcast; the first onCreate in a process
- * (Activity or HCE service, whichever runs first) calls restore() once, before
- * anything emits or answers. restore() logs one RESTORED line, so a take log always
- * says which config it ran under. `--es mode reset_config` wipes it back to the
- * fresh-install defaults (answer_ndef stays TRUE by default — that is the control arm).
- *
- * Disk is touched only here, never from processCommandApdu (the ≤19 ms card budget).
+ * ModeReceiver calls save() after every broadcast; the first onCreate in a process calls restore()
+ * once, before anything emits or answers, and logs a RESTORED line. `--es mode reset_config` goes
+ * back to the defaults. Disk is only touched here, never from processCommandApdu.
  */
 final class TakeConfig {
     private static final String PREFS = "take_config";

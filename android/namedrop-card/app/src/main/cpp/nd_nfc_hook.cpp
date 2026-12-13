@@ -1,17 +1,13 @@
-// Native half of the LSPosed NFC coexist module (xposed/NfcCoexistModule.java). It is the module
-// port of the NFC coexist hook (first a Frida script), variant rm-listen.
+// Native half of the LSPosed NFC coexist module (xposed/NfcCoexistModule.java).
 //
-// It replaces libnfc_nci_jni.so's NFA_DisableListening(). While the Java hook is inside OUR
-// rewritten doEnableDiscovery (reader mode + host routing + our ECP annotation), the call is
-// swallowed and reports NFA_STATUS_OK. The NFCC then polls tech A with our frame AND keeps
-// listening, so the Pixel is a card mid-burst (PM3: 0/39 -> 37/37). Every other caller gets the
-// real function.
+// Replaces libnfc_nci_jni.so's NFA_DisableListening(). While the Java hook is inside our rewritten
+// doEnableDiscovery (reader mode + host routing + our ECP annotation), the call is swallowed and
+// returns NFA_STATUS_OK, so the NFCC polls with our frame and keeps listening as a card. Every
+// other caller gets the real function.
 //
-// Loaded into com.google.android.nfc by LSPosed: assets/native_init names this library, and
-// the Java entry System.loadLibrary()s it, after which LSPosed calls native_init() and then
-// our callback for every library dlopen()ed afterwards.
-//
-// Built only for arm64-v8a. Imports nothing but liblog and libc.
+// LSPosed loads it into com.google.android.nfc: assets/native_init names this library, the Java
+// entry System.loadLibrary()s it, and LSPosed then calls native_init() and our callback for every
+// later dlopen(). Built for arm64-v8a only; imports only liblog and libc.
 
 #include <android/log.h>
 #include <dlfcn.h>
@@ -46,12 +42,9 @@ static uint8_t (*g_orig)() = nullptr;
 static std::atomic<bool> g_installed{false};
 static std::atomic<bool> g_in_ours{false};
 static std::atomic<long> g_suppressed{0};
-// Is the NFCC's listening (the card) off? Set by every real NFA_DisableListening, cleared by every
-// NFA_EnableListening (both pass through us). Native turns listening back on only when reader mode
-// goes OFF, so once an unhooked reader-mode call has turned it off, our rewrites (reader mode stays
-// on) never bring it back and there is nothing left to suppress. Seen 2026-12-02, first LSPosed
-// take: the app's first re-arm ran before the module was armed, then 18 rewrites, 0 suppressions,
-// listening off throughout. The Java half resets it with a listen-only call when this is set.
+// Is the NFCC's listening (the card) off? Tracked from every real NFA_DisableListening /
+// NFA_EnableListening. Native only re-enables listening when reader mode goes off, which our
+// rewrites never do, so the Java half resets it with a listen-only call when this is set.
 static std::atomic<bool> g_listen_off{false};
 static uint8_t (*g_orig_enable)() = nullptr;
 static std::atomic<bool> g_enable_installed{false};

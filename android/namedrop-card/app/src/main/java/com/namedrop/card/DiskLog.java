@@ -12,14 +12,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Every Probe line, also in a rolling file: files/logs/namedrop.log (+ .1), 2 MB each (2026-12-06).
- *
- * Why: logcat's main buffer on the Pixel is 256 KB, about a minute with the NFC stack's chatter, and
- * Probe keeps 400 lines. An always-on failure the user reports minutes later was gone from both.
+ * Every Probe line, also in a rolling file: files/logs/namedrop.log (+ .1), 2 MB each, since
+ * logcat's buffer only holds about a minute.
  * Pull with: adb shell run-as com.namedrop.card cat files/logs/namedrop.log
  *
- * Writes go through a single-thread queue: Probe.line runs inside processCommandApdu, which must not
- * touch disk (the project notes card timing budget).
+ * Writes go through a single-thread queue, because Probe.line runs inside processCommandApdu,
+ * which must not touch disk.
  */
 final class DiskLog {
     private static final long MAX = 2_000_000;

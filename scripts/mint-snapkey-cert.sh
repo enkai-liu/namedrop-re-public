@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
-# Mint the _asquic TLS certificate FROM scratchpad/snap-identity.json.
+# Mint the _asquic TLS certificate from scratchpad/snap-identity.json.
 #
-# The TLS gate is the NFC key binding, not Apple trust: iOS accepts our cert iff its public
-# key is the P-256 key the card hands over as SNAP ServerInfo key 1. So the cert must be
-# minted from the identity's `p256_pkcs8_der`, never from a fresh openssl key. A drifted
-# cert is invisible on the wire -- it looks exactly like iOS refusing us.
-#
-# Re-run this every time build-snap-serverinfo.py --regenerate runs.
+# iOS accepts our cert only if its public key is the P-256 key the card hands over as SNAP
+# ServerInfo key 1, so mint it from the identity's `p256_pkcs8_der`, never a fresh key. Re-run
+# after every build-snap-serverinfo.py --regenerate.
 #
 # Usage:
 #   ./scripts/mint-snapkey-cert.sh

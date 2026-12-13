@@ -7,9 +7,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Process-wide state shared by the HCE service, the UI and the adb-driven mode
- * receiver. Deliberately tiny and static: the service is started by the NFC
- * stack, not by us, so there is no other place to hang state.
+ * Process-wide state shared by the HCE service, the UI and the adb mode receiver. Static, because
+ * the NFC stack starts the service, so there's nowhere else to keep it.
  */
 public final class Probe {
 
@@ -23,15 +22,7 @@ public final class Probe {
         SELECT_FAIL,
         /** GET DATA gets the "c1.1" shaped blob a real card returned. */
         C11,
-        /**
-         * Run the real com.apple.boop.SNAP applet (gap #2).
-         *
-         * A separate mode rather than always-on so the pre-port behaviour stays
-         * reproducible: OK answers the ServerInfo push with a bare 9000, which is
-         * exactly what iOS met on 2026-08-15 when it fell back to NDEF. Keeping
-         * that reachable means the SNAP arm has a control it can be bracketed
-         * against on one rig, instead of being compared to a previous session.
-         */
+        /** Run the real com.apple.boop.SNAP applet. OK stays available as the control (a bare 9000). */
         SNAP
     }
 
@@ -46,20 +37,9 @@ public final class Probe {
     private static long lastApduMs = -1;
 
     /**
-     * The observe-mode arm, and the last read-back of what the adapter believes.
-     *
-     * Kept here rather than in the Activity for two reasons. It has to survive
-     * onResume - which used to hard-set observe mode off, so a single screen
-     * blink would silently disarm a take half way through. And it has to be
-     * readable from pollSummary(), which is what every HEARTBEAT line prints, so
-     * a logcat-only reading of a take says which arm it was.
-     *
-     * Requested and actual are separate on purpose: setObserveModeEnabled()
-     * returns false when we are not the preferred service (measured - it fails
-     * exactly when setPreferredService fails), so "we asked" and "it took" are
-     * different facts. Scoring an observe-mode arm turns on that distinction:
-     * poll=0 with the card still answering is VOID, not a negative, and act:OFF
-     * is how that is caught on the spot.
+     * The observe-mode arm, and the last read-back of what the adapter reports. Kept here so it
+     * survives onResume and shows up in every HEARTBEAT line. Requested and actual are separate:
+     * setObserveModeEnabled() fails when we aren't the preferred service.
      */
     private static volatile boolean observeWanted = false;
     private static volatile Boolean observeActual = null;
@@ -93,23 +73,14 @@ public final class Probe {
     }
 
     /**
-     * How long since the card last answered anything, or -1 if it never has.
-     * The observe-mode watchdog uses this to keep its hands off a live ISO-DEP
-     * transaction: if autoTransact drops us out of observe mode mid-bump, the
-     * re-assert must not mute the card while it is being talked to.
+     * How long since the card last answered anything, or -1 if never. The observe-mode watchdog uses
+     * it to avoid muting the card mid-transaction.
      */
     public static synchronized long msSinceLastApdu() {
         return lastApduMs < 0 ? -1 : elapsedMs() - lastApduMs;
     }
 
-    /**
-     * Running totals for the polling loop.
-     *
-     * These exist so that a null take can be read at a glance. HostApduService
-     * sees nothing until SELECT-AID, so without them "the reader polled us and
-     * we never transacted" and "no reader ever polled us" are the same silence -
-     * which is the one distinction a T3 null has to make.
-     */
+    /** Running totals for the polling loop, so a take with no transaction shows whether we were polled at all. */
     public static synchronized void countPollingFrames(int n, int ecp, int autoTransact) {
         pollFrames += n;
         ecpFrames += ecp;
@@ -150,11 +121,7 @@ public final class Probe {
         return new ArrayList<>(LINES);
     }
 
-    /**
-     * Reset the counters between takes. Deliberately does NOT touch
-     * observeWanted: "clr" is pressed between the two arms of the A/B, and
-     * silently disarming there would swap the arm without saying so.
-     */
+    /** Reset the counters between takes. Leaves observeWanted alone, so the arm doesn't change silently. */
     public static synchronized void clear() {
         LINES.clear();
         apduCount = 0;

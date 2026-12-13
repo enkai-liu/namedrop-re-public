@@ -1,27 +1,18 @@
 #!/usr/bin/env bash
-# Bring up AWDL on the AR9271 via OWL, so awdl0 gets an IPv6 link-local we can
-# ping the iPhone over. Milestone B (DONE). Run with sudo. OWL runs in the
-# FOREGROUND — Ctrl+C to stop (cleanup restores the managed interface).
+# Bring up AWDL on the AR9271 via OWL, so awdl0 gets an IPv6 link-local we can reach the iPhone
+# on. Run with sudo. OWL runs in the foreground; Ctrl+C stops it and restores the interface.
 #
 #   sudo ./scripts/awdl-up.sh              # auto-detect AR9271, channel 6
 #   sudo ./scripts/awdl-up.sh -c 44        # force a 5 GHz social channel
 #   sudo ./scripts/awdl-up.sh -i wlxXXXX   # force a specific base interface
 #
-# WHY THIS IS FIDDLY: the AR9271 (ath9k_htc) supports only *passive* monitor
-# mode, and NetworkManager/wpa_supplicant keep a P2P-device vif on the phy that
-# makes an in-place "set type monitor" fail with EBUSY (Object busy). So instead
-# of letting OWL flip the card, we tear down every vif on the phy (killing wpa's
-# grip) and add ONE clean monitor vif, then run OWL with -N (skip its own monitor
-# setup). Passive monitor => the peer re-transmits un-ACKed frames up to 7x;
-# irrelevant for NameDrop's tiny vCard payloads. (-N does nothing but skip
-# set_monitor_mode — verified in daemon/owl.c; the old "breaks ath9k_htc" note
-# was wrong. netutils.c is also patched to fall back active->passive.)
+# The AR9271 (ath9k_htc) only does passive monitor mode, and NetworkManager/wpa_supplicant's P2P
+# vif makes "set type monitor" fail with EBUSY. So we delete every vif on the phy, add one clean
+# monitor vif, and run OWL with -N (skip its own monitor setup). 2.4 GHz only, so channel 6 by default.
 #
-# AR9271 is 2.4 GHz only -> default channel 6 (still in the iPhone's AWDL social
-# rotation with the share sheet open; see docs/hardware.md).
-# Once awdl0 is up, in ANOTHER terminal:
-#   ip -6 addr show awdl0                  # confirm fe80::/link-local present
-#   ping6 -I awdl0 <iphone-link-local>     # Milestone B success = replies
+# Then, in another terminal:
+#   ip -6 addr show awdl0                  # check for an fe80:: address
+#   ping6 -I awdl0 <iphone-link-local>
 set -euo pipefail
 
 OWL="$(cd "$(dirname "$0")/.." && pwd)/third_party/owl/build/daemon/owl"

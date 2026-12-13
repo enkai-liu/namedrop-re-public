@@ -10,22 +10,19 @@ import android.os.IBinder;
 import android.os.Parcel;
 
 /**
- * Where the emitter's reader-mode calls go. Reader mode is ONE global slot in NfcService.
+ * Where the emitter's reader-mode calls go (one global slot in NfcService).
  *
  * {@link ActivitySlot}: the public NfcAdapter.enableReaderMode(Activity, ...). Needs a resumed
- * Activity, and NfcActivityManager drops it the moment the Activity pauses.
+ * Activity, and is dropped when it pauses.
  *
- * {@link BinderSlot}: always-on (the project notes). A raw INfcAdapter.setReaderMode
- * transaction from the app process with our own token and callback. NfcService lets a caller in from
- * the background only if it is privileged, holds WRITE_SECURE_SETTINGS, or is systemui. We hold
- * WRITE_SECURE_SETTINGS (adb-granted, a development permission, no root), so the call is accepted
- * with no Activity and is never reset when the app leaves the foreground. It keeps everything the
- * app's emitter does (the listen-only gap, the file-send payload prefix, our reader catching an
- * iPhone), which the uid-0 RootEmitter does not.
+ * {@link BinderSlot}: a raw INfcAdapter.setReaderMode transaction with our own token and callback.
+ * NfcService accepts it from the background because we hold WRITE_SECURE_SETTINGS (granted over
+ * adb, no root), and never resets it when the app leaves the foreground. Unlike the uid-0
+ * RootEmitter, it keeps everything the app's emitter does.
  *
- * Codes from dexdump of framework-nfc.jar (NFC APEX 372038780): INfcAdapter.setReaderMode = 15,
- * IAppCallback.onTagDiscovered = 1 (readTypedObject(Tag.CREATOR)). Both fields are hidden-API
- * BLOCKED for an app, so they are constants here; re-check after an NFC module update.
+ * Codes from framework-nfc.jar (NFC APEX 372038780): INfcAdapter.setReaderMode = 15,
+ * IAppCallback.onTagDiscovered = 1. Both fields are hidden API, so they're constants here;
+ * re-check after an NFC module update.
  */
 abstract class ReaderSlot {
     abstract void enable(int flags, Bundle extras) throws Exception;

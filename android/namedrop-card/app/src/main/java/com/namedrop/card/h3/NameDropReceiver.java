@@ -43,15 +43,12 @@ import tech.kwik.flupke.server.HttpServerRequest;
 import tech.kwik.flupke.server.HttpServerResponse;
 
 /**
- * The native NameDrop receiver: QUIC + HTTP/3 on the `_asquic` port, in-app, no Termux.
- * A port of scratchpad/asquic-h3-server.py, the receiver that completed the 2026-09-10 and
- * 2026-11-15 exchanges — same response shapes, same close-after-/Exchange.
+ * The NameDrop receiver: QUIC + HTTP/3 on the `_asquic` port.
  *
  *   CLASSPATH=$(pm path com.namedrop.card | cut -d: -f2) app_process / \
  *       com.namedrop.card.h3.NameDropReceiver <port> <cert.pem> <key.pem> <identity.json> <outdir>
  *
- * Runs as root for now: a root-raised mosey0 needs the routing rule hold-bump-device.sh adds,
- * and the rest of the stack (MoseyStart, MdnsAnnounce) is root too.
+ * Runs as root, like the rest of the stack (mosey0 and its routing rule).
  */
 public final class NameDropReceiver {
     public static volatile String computerName = "Pixel";
@@ -77,12 +74,9 @@ public final class NameDropReceiver {
     static volatile String ourPhone = "";
 
     /**
-     * The Handle our /Exchange carries: the email if the card has one, else the phone number.
-     * Without any Handle the iPhone drops our card ("Sender did not send contact" / "No contact from
-     * receiver", 2026-12-02: phone-only and name-only cards never landed; email-only did). The only
-     * real Handle seen is an iPhone's {email: {_0: ...}}. The phone key is a GUESS ("phone", Swift
-     * enum case shape) until a real phone Handle is captured; override it without a rebuild by
-     * writing the key into PHONE_HANDLE_KEY_FILE (e.g. `echo phoneNumber > ...`).
+     * Our /Exchange Handle: the email if the card has one, else the phone number. Without a Handle the
+     * iPhone drops our card. The phone key is a guess until a real phone Handle is captured; override
+     * it by writing the key into PHONE_HANDLE_KEY_FILE (e.g. `echo phoneNumber > ...`).
      */
     static final String PHONE_HANDLE_KEY_FILE = "/data/local/tmp/namedrop/phone-handle-key";
 
@@ -167,11 +161,9 @@ public final class NameDropReceiver {
     }
 
     /**
-     * Every AirDrop/NameDrop request, whichever transport carried it: HTTP/3 on the `_asquic`
-     * listener (NameDrop: /Hello /Ask /Exchange) or HTTPS/1.1 on `_airdrop._tcp`
-     * (AirDropHttpsServer: /Discover /Ask /Upload, the file-send flow). headers: lower-case names.
-     * Which transport the NFC-initiated file send (SNAP label com.apple.airdrop.sharesheet) uses is
-     * not yet measured, so both serve the same paths.
+     * Every AirDrop/NameDrop request, from either transport: HTTP/3 on `_asquic` (/Hello /Ask
+     * /Exchange) or HTTPS/1.1 on `_airdrop._tcp` (AirDropHttpsServer: /Discover /Ask /Upload). Header
+     * names are lower-case.
      */
     Reply dispatch(String transport, String path, Map<String, String> headers, byte[] body) throws java.io.IOException {
         String p = path.replaceAll("/+$", "").toLowerCase(Locale.ROOT);
@@ -231,8 +223,7 @@ public final class NameDropReceiver {
             out.put("DeviceSupportFlags", DEVICE_SUPPORT_FLAGS);
         } else if (p.endsWith("ask")) {
             String summary = askSummary(rq);
-            // Auto-accept. In the file-send flow the iPhone shows no prompt and the RECEIVER decides
-            // (project notes); a consent prompt in the app is a later step.
+            // Auto-accept: in the file-send flow the receiver decides, and the iPhone shows no prompt.
             log("  *** /Ask over " + transport + " -- ACCEPTING: " + summary + " ***");
             java.util.function.Consumer<String> cb = onAsk;
             if (cb != null) cb.accept(transport + " " + summary);
@@ -292,10 +283,9 @@ public final class NameDropReceiver {
     public static volatile java.util.function.BiConsumer<File, List<AirDropFiles.Entry>> onFilesReceived;
 
     /**
-     * A completed /Exchange ends the session. close() is an immediate close that drops unacked
-     * stream data, so wait until the peer has acked our reply (AckWatch), capped at
-     * exchangeCloseCapMs. The old fixed 1 s fired before a lost reply's first resend on mosey0
-     * (PTO ~1.2 s): the iPhone showed "Error sharing" and Kwik logged data sent 1212 instead of 773.
+     * A completed /Exchange ends the session. close() drops unacked data, so wait until the peer acks
+     * our reply (AckWatch), capped at exchangeCloseCapMs; otherwise a lost reply never gets resent and
+     * the iPhone shows "Error sharing".
      */
     private void scheduleClose(InetSocketAddress peer) {
         QuicConnection c0 = conns.get(peer);
@@ -422,10 +412,8 @@ public final class NameDropReceiver {
                         .maxIdleTimeoutInSeconds(60)   // > Consent.WAIT_MS: /Exchange may wait on the user
                         .maxOpenPeerInitiatedBidirectionalStreams(50)
                         .maxOpenPeerInitiatedUnidirectionalStreams(10)
-                        // AirDrop /Upload over h3: with Kwik's default windows a real iPhone sending a
-                        // 3.7 MB photo was flow-control blocked the whole way (11,450 DATA_BLOCKED /
-                        // STREAM_DATA_BLOCKED frames, ~15 s; 2026-11-29). Flupke buffers the body in memory
-                        // anyway, so let the sender run ahead. NameDrop's few-KB exchange is unaffected.
+                        // Large windows for AirDrop /Upload: with Kwik's defaults a 3.7 MB upload is flow-control
+                        // blocked throughout. Flupke buffers the body in memory anyway.
                         .maxConnectionBufferSize(16L << 20)
                         .maxBidirectionalStreamBufferSize(8L << 20)
                         .build())

@@ -9,7 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * "Share → NameDrop to iPhone" (2026-11-29): queue the shared files to SEND by bumping, then bring
+ * "Share → NameDrop to iPhone": queue the shared files to send by bumping, then bring
  * the main screen up in Files mode. No UI of its own. MainActivity keeps its own task (it is the
  * NFC foreground app and holds the preferred service), so this never stacks a second copy of it.
  */

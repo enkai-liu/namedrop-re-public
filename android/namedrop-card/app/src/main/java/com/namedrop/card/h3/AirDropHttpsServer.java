@@ -22,17 +22,12 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
 
 /**
- * The legacy AirDrop transport: HTTPS/1.1 on the port our `_airdrop._tcp` record advertises. It
- * serves /Discover /Ask /Upload through the same NameDropReceiver.dispatch as the HTTP/3 listener.
+ * The legacy AirDrop transport: HTTPS/1.1 on the port our `_airdrop._tcp` record advertises,
+ * serving /Discover /Ask /Upload through NameDropReceiver.dispatch. iPhones use this for some
+ * share-sheet transfers and `_asquic` for NameDrop, so we serve both.
  *
- * Why both: a real iPhone-to-iPhone share-sheet bump resolved the receiver's `_airdrop._tcp`
- * (port 8770, evidence take awdl-real-bump-20260813232720-sharesheet/), while every completed
- * NameDrop ran over `_asquic` + HTTP/3. Which one the NFC-initiated FILE send uses is unmeasured,
- * so we answer on both and the first bump says which.
- *
- * One thread per connection. Stock opendrop is single-threaded, and one stalled transfer wedged
- * every later one ("Waiting" forever, the project notes). TLS uses the SNAP cert; Everyone
- * mode accepts a self-signed identity. Pure Java (JSSE: Conscrypt on Android, the JDK on the Mac).
+ * One thread per connection, so one stalled transfer can't block the rest. TLS uses the SNAP
+ * cert; Everyone mode accepts a self-signed identity.
  */
 public final class AirDropHttpsServer implements AutoCloseable {
     static final int MAX_BODY = 256 << 20;   // 256 MB; AirDrop bodies are held in memory

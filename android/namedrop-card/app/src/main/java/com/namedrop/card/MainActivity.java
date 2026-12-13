@@ -28,14 +28,8 @@ import com.namedrop.card.ui.HomeScreen;
 import java.util.List;
 
 /**
- * Foreground UI for a take.
- *
- * Its real job is not the display - logcat is the record of truth - but winning
- * the NFC service contention. Google Wallet holds the default routing on this
- * device and only loses while another app is foregrounded as the preferred
- * service, which is the same trap that silently ruined Observe Mode captures.
- * So: setPreferredService in onResume, unset in onPause, and print what the
- * stack actually believes so a null result is never ambiguous.
+ * Foreground UI. Its main job is winning NFC routing: Google Wallet holds default routing and only
+ * yields to the foregrounded preferred service, so we set it in onResume and unset it in onPause.
  */
 public class MainActivity extends Activity {
 
@@ -49,101 +43,36 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     /**
-     * The AIDs the "am I armed?" check asks the routing layer about.
-     *
-     * getAidsForService() used to fill that role and could not: it returns
-     * DYNAMIC AIDs only, and every AID we have is static (manifest), so it
-     * answers null whether the rig is armed or broken. isDefaultServiceForAid()
-     * goes through the same resolution the real routing does, so a false here is
-     * a genuine "this AID would not reach us".
+     * AIDs to check with isDefaultServiceForAid(), which uses the same resolution as real routing.
+     * (getAidsForService() only returns dynamic AIDs, and ours are all static.)
      */
     private static final String[][] ARM_CHECK = {
             {"F04E414D4544524F50", "test"},           // self-assigned, exact filter
-            {"A000000858044F0100", "exact"},          // the 9 bytes Session B captured
+            {"A000000858044F0100", "exact"},  // the 9-byte prefix
             {"A000000858044F0100A1A2A3A4A5", "pfx14"}, // only the prefix filter can match this
-            {"D2760000850101", "ndef"}                 // what a bumping iPhone actually asks for
+            {"D2760000850101", "ndef"}  // what a bumping iPhone asks for
     };
 
-    /**
-     * The mechanism under test, declared in apduservice.xml as well.
-     */
+    /** Also declared in apduservice.xml. */
     private static final String[] POLLING_FILTERS = {"6A0289.*", "6A02.*"};
 
     /**
-     * Whether a matching polling frame should auto-transact.
-     *
-     * FALSE since 2026-08-05, reversing what shipped. Measured: with these
-     * filters registered autoTransact=true, a parallel Observe Mode capture of a
-     * live iPhone lost EVERY frame class we had registered - REQA, ECP, HLTA,
-     * anticollision, RATS all went to zero - while FeliCa and REQB, which we
-     * never claimed, kept arriving at unchanged volume and unchanged signal
-     * gain. Before we installed this app the same instrument saw 3-14 ECP frames
-     * a take. So a matched frame is consumed by the NFCC and raises no polling
-     * frame notification, to the observer app or to us. That is the likeliest
-     * cause of pass-3's poll=0 on the air.
-     *
-     * It buys nothing in the current configuration either way: observe mode is
-     * disabled outright, so there is nothing for auto-transact to drop us out
-     * of. Flip this back to true only to re-measure the effect deliberately.
+     * Whether a matching polling frame auto-transacts. Off: a matched frame is consumed by the NFCC
+     * and reported to no one, and observe mode is disabled anyway.
      */
     private static final boolean AUTO_TRANSACT = false;
 
     /**
-     * Visibility only. Without these we are delivered nothing but frames whose
-     * data starts 6A02, so "the reader polled us with something else" and
-     * "nobody polled us at all" would still be the same observation - and we
-     * would have no positive control that polling frames get delivered on this
-     * device at all, which would make a T3 "no polling frames" unreadable.
-     *
-     * There is no way to say "everything". The pattern grammar was measured on
-     * the Pixel 9 (2026-08-04) by registering candidates and reading which threw
-     * IllegalArgumentException, because the exception text is misleading - it
-     * claims "hexadecimal numbers, ?s and *s" and yet every pattern containing a
-     * '?' is rejected:
-     *
-     *   accepted:  6A0289.*   6A02.*   00.*   FF.*   6A02*   6A
-     *   rejected:  .*   *   0.*   ?.*   ??   ??.*   0?.*   ??????.*
-     *
-     * So a filter is WHOLE BYTES of hex (an even number of digits, at least one
-     * byte) with an optional trailing wildcard - not a general regex. A true
-     * catch-all would take 256 filters, one per leading byte; instead this is
-     * the alphabet a 14443-A reader actually opens with, taken from the Session
-     * B ground truth (evidence take session-b-20260802).
-     *
-     * They carry the same AUTO_TRANSACT as the two ECP filters above, so no two
-     * filters can disagree about a frame matching more than one of them. Set
-     * VISIBILITY_FILTERS false to take the rig back to ECP-only.
-     *
-     * ⚠️ These are not free. Registering a pattern appears to make the NFCC
-     * consume matching frames rather than report them - see AUTO_TRANSACT - so
-     * this list is also the list of frame classes that go dark in any parallel
-     * Observe Mode capture. Registrations persist in NfcService across
-     * `install -r` and are only cleared by `adb uninstall`, so an observer take
-     * run while this app is merely INSTALLED is affected too.
-     *
-     * Field ON/OFF frames stay invisible regardless: they carry no data, so no
-     * pattern can match them.
+     * Extra filters so we can see frames other than ECP. Filters are whole hex bytes with an optional
+     * trailing `.*`; patterns with `?` and a bare `.*` are rejected. So this lists the bytes a 14443-A
+     * reader opens with. Registered patterns stop those frames reaching other observe-mode apps too,
+     * until the app is uninstalled.
      */
     private static final boolean VISIBILITY_FILTERS = true;
 
     /**
-     * Whether to register polling-loop filters AT ALL. False since 2026-08-05.
-     *
-     * Registering them is not free and not local: a matched frame is claimed by
-     * the NFCC and reported to nobody, so with these on, a parallel Observe Mode
-     * capture of a live iPhone loses every class we claim (measured: REQA and
-     * ECP went 17 and 19 -> 0 and 0, and back again on uninstall). The
-     * registrations live in NfcService and apply while the app is merely
-     * INSTALLED, so they poison observer takes we are not even running.
-     *
-     * We do not need them. The card path (processCommandApdu) is independent and
-     * proven - 73 activations, 219 APDUs with filters on. And "was the iPhone
-     * actually polling us" is answered better by an Observe Mode control at the
-     * same geometry, run either side of the take, than by trying to see it from
-     * inside the card. So a T3 take is now a PURE CARD: nothing registered,
-     * nothing claimed, nothing of ours that could perturb the bump.
-     *
-     * Turn back on only to re-measure the effect, and uninstall afterwards.
+     * Whether to register polling-loop filters at all. Off: matched frames vanish from every observe
+     * mode capture while the app is installed, and the card path doesn't need them.
      */
     private static final boolean REGISTER_POLLING_FILTERS = false;
     private static final String[][] VISIBILITY_PATTERNS = {
@@ -171,8 +100,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        // Before onResume applies the emit arm: a relaunch must come back armed as the
-        // take left it, not on defaults (TakeConfig).
+        // Before onResume applies the emit arm, so a relaunch keeps the last settings (TakeConfig).
         TakeConfig.restore(this);
 
         serviceComponent = new ComponentName(this, NameDropHceService.class);
@@ -181,18 +109,14 @@ public class MainActivity extends Activity {
             cardEmulation = CardEmulation.getInstance(nfcAdapter);
         }
 
-        // The action bar was sitting on top of the status TextView - "armed:" and
-        // the observe/poll counters were behind it, readable only in logcat.
-        // Those are exactly what has to be checked at a glance before a take.
+        // Hide the action bar; it covered the status line.
         if (getActionBar() != null) {
             getActionBar().hide();
         }
-        // The product UI is the home screen; the probe console (buildUi) is a long-press on the
-        // wordmark away. Both are built up front so refresh() can keep the console current.
+        // The home screen is the product UI; long-press the wordmark for the probe console (buildUi).
         console = buildUi();
         if (nfcAdapter == null) {
-            // No NFC (the emulator): drive the home screen from a script so the animations can
-            // be previewed. Never taken on the Pixel.
+            // No NFC (the emulator): script the home screen so the animations can be previewed.
             com.namedrop.card.ui.DemoHost demo = new com.namedrop.card.ui.DemoHost(this);
             home = new HomeScreen(this, demo);
             demo.attach(home);
@@ -210,13 +134,11 @@ public class MainActivity extends Activity {
             wic.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                     | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
         }
-        // A take dies if the screen sleeps: the activity pauses, Wallet takes the
-        // routing back, and observe mode reverts. Keep the display up instead of
-        // finding out afterwards that the run was void.
+        // If the screen sleeps, the activity pauses and loses routing and reader mode.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         Probe.line("ACTIVITY onCreate");
         NameDropService.LISTENERS.add(engineListener);
-        // NameDrop was left on (always-on): make sure its service is up, e.g. after an app update.
+        // NameDrop was left on: make sure its service is up, e.g. after an app update.
         if (NameDropService.isWanted(this) && !NameDropService.isRunning()) NameDropService.start(this);
         registerPollingFilters();
     }
@@ -225,10 +147,10 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.BLACK);
-        // Top padding clears the status bar now that the action bar is hidden.
+        // Clear the status bar now that the action bar is hidden.
         root.setPadding(24, 120, 24, 24);
 
-        // The product control: one button engages the whole Pixel-only NameDrop stack.
+        // One button engages the whole Pixel-only NameDrop stack.
         nameDropButton = new Button(this);
         nameDropButton.setTextSize(18);
         nameDropButton.setAllCaps(false);
@@ -269,13 +191,7 @@ public class MainActivity extends Activity {
         buttons.addView(clear);
         root.addView(buttons);
 
-        // The observe-mode A/B, as one flip rather than two
-        // rebuilds: a rebuild between arms is a second chance to void the rig,
-        // and this run already showed how cheaply that happens.
-        //
-        // Its own full-width row, not squeezed in beside the mode buttons: it is
-        // pressed with the phone already on the coil, and a mis-tap there costs
-        // a whole arm.
+        // The observe-mode A/B toggle, on its own full-width row so it's easy to hit with the phone on the coil.
         observeButton = new Button(this);
         observeButton.setText(observeLabel());
         observeButton.setOnClickListener(v -> {
@@ -303,7 +219,7 @@ public class MainActivity extends Activity {
 
     private static final int REQ_PHOTO = 41;
     private static final int REQ_SEND_FILE = 42;
-    /** Set by ShareActivity on the MainActivity intent: files were queued, show them. */
+    /** Set by ShareActivity: files were queued, show them. */
     static final String EXTRA_SHOW_SEND = "com.namedrop.card.SHOW_SEND";
     private HomeScreen home;
     private ViewGroup console;
@@ -317,7 +233,7 @@ public class MainActivity extends Activity {
     private final HomeScreen.Host homeHost = new HomeScreen.Host() {
         @Override public boolean isEngaged() { return NameDropControl.isEngaged(); }
         @Override public String engineState() { return NameDropControl.getState(); }
-        @Override public boolean iPhoneInSession() { return NameDropHceService.isSnapSession(); }   // SNAP only, never a tag read
+        @Override public boolean iPhoneInSession() { return NameDropHceService.isSnapSession(); }  // SNAP only, not a tag read
         @Override public long cardActivations() { return NameDropHceService.activationCount(); }
         @Override public boolean cardActive() { return NameDropHceService.isInSession(); }
         @Override public long lastActivationAt() { return NameDropHceService.lastActivationAt(); }
@@ -422,13 +338,7 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    /**
-     * The manifest already declares these, but register them again at runtime:
-     * a filter that failed to parse in XML fails silently, while this throws and
-     * tells us. autoTransact=true is the load-bearing part - it is what drops the
-     * device out of observe mode when an Apple ECP frame arrives, so the card
-     * actually answers instead of listening mutely.
-     */
+    /** Also register the manifest's filters at runtime: a bad XML filter fails silently, this one throws. */
     private void registerPollingFilters() {
         if (cardEmulation == null) {
             Probe.line("NO CardEmulation - NFC unavailable");
@@ -440,10 +350,7 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             Probe.line("AID query FAILED: " + e);
         }
-        // NB: skip the registrations, but never skip the
-        // setShouldDefaultToObserveMode call below it - that one is what keeps
-        // the card answering rather than listening mutely, and losing it would
-        // turn every take into a silent null.
+        // Skip the registrations, but still make the setShouldDefaultToObserveMode call below.
         if (!REGISTER_POLLING_FILTERS) {
             Probe.line("polling filters NOT registered - pure card,"
                     + " zero polling-loop footprint (see REGISTER_POLLING_FILTERS)");
@@ -487,15 +394,8 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Drive observe mode to whatever the toggle currently asks for, and log both
-     * halves of the answer: what the call returned, and what the adapter says
-     * afterwards.
-     *
-     * Both are needed. setObserveModeEnabled() returns false when we are not the
-     * preferred service - measured on this device, it fails in exactly the cases
-     * setPreferredService does - so a bare "false" does not say whether the mode
-     * changed. isObserveModeEnabled() is the read-back, and "DID NOT TAKE" is the
-     * on-the-spot warning that the arm is not what the button claims.
+     * Drive observe mode to the toggle's setting and log both the call's result and the read-back.
+     * setObserveModeEnabled() returns false when we aren't the preferred service.
      */
     private void applyObserveMode(String why) {
         if (nfcAdapter == null) {
@@ -516,10 +416,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    /**
-     * Ask the routing layer, per AID, whether a SELECT for it would reach us.
-     * Run after setPreferredService so it reflects the state a take runs in.
-     */
+    /** Ask the routing layer, per AID, whether a SELECT would reach us. Run after setPreferredService. */
     private void reportArmed() {
         if (cardEmulation == null) {
             armedSummary = "armed: NO CardEmulation";
@@ -569,41 +466,23 @@ public class MainActivity extends Activity {
                 Probe.line("setPreferredService FAILED: " + e);
             }
         }
-        // Re-apply the ARM, not a hard false. This used to force observe mode off
-        // on every resume, so the first screen blink would silently swap the A/B
-        // arm mid-take and the take would read as arm A no matter which button
-        // had been pressed. Order matters: setObserveModeEnabled only takes while
-        // we are the preferred service, so it has to run after setPreferredService.
+        // Re-apply the chosen arm. Must run after setPreferredService, or setObserveModeEnabled won't take.
         enableForegroundDispatch("onResume");
         applyObserveMode("onResume");
-        // Reader mode is bound to the foreground activity and is dropped whenever
-        // we lose it, so it must be re-applied here rather than only when the arm
-        // changes - otherwise a single screen blink silently ends the emission
-        // while the on-screen arm still claims it is running. Same failure the
-        // observe-mode arm had.
+        // Reader mode is dropped whenever we leave the foreground, so re-apply it on every resume.
         applyEmitter("onResume");
         reportArmed();
         handler.post(tick);
     }
 
     /**
-     * Push the requested emit arm into NfcAdapter, and remember what we pushed.
-     *
-     * The broadcast receiver can only set the request (enableReaderMode needs a
-     * foreground Activity), so this is the only place the call actually happens -
-     * exactly the split the observe-mode arm already uses.
+     * Push the requested emit arm into NfcAdapter. The broadcast receiver can only set the request,
+     * because enableReaderMode needs a foreground Activity.
      */
     /**
-     * Swallow tag dispatch so a stray tag can never background us.
-     *
-     * ⚠️ THIS PROTECTS THE TAKE, it is not cosmetic. During the OFF half of the CYCLE arm reader
-     * mode is dropped, so Android's ordinary dispatcher is live again -- and with a Proxmark3 (or
-     * any NDEF tag carrying a URI) nearby it fires a "open in Chrome?" prompt. That prompt takes
-     * foreground, which fires our onPause, which drops reader mode and unsets the preferred
-     * service. The arm then silently ends mid-take and the result reads as a negative.
-     *
-     * Foreground dispatch routes those intents to us instead, where onNewIntent just logs them.
-     * It does not touch the HCE card path, so we remain selectable throughout.
+     * Catch tag dispatch so a stray tag can't background us. In CYCLE's OFF half the normal dispatcher
+     * is live, and a nearby URI tag would raise an "open in Chrome?" prompt, pause us and stop the
+     * emission. Doesn't affect the HCE card path.
      */
     private void enableForegroundDispatch(String why) {
         if (nfcAdapter == null) {
@@ -632,8 +511,7 @@ public class MainActivity extends Activity {
             if (home != null) home.showSend();
             return;
         }
-        // A tag we swallowed rather than letting Chrome have it. Worth a line: during a CYCLE take
-        // it means something readable is in the field that is NOT the phone we are testing against.
+        // A swallowed tag: something readable is in the field besides the phone under test.
         Probe.line("TAG INTENT swallowed: " + intent.getAction()
                 + "   << something readable is in the field; move it away for a clean take");
     }
@@ -641,21 +519,16 @@ public class MainActivity extends Activity {
     private long fgDispatchArms = 0;
 
     /**
-     * The emit cycle while this Activity owns reader mode (the probe arms, or NameDrop when the
-     * background slot is unavailable). When NameDropService drives the cycle from the background
-     * (always-on), this one stays idle and the Activity never touches reader mode: it is one global
-     * slot, and our own disable would clear the service's burst. The cycle itself: CycleDriver.
+     * The emit cycle while this Activity owns reader mode. When NameDropService drives it in the
+     * background, this stays idle: reader mode is one global slot, and our disable would clear its burst.
      */
     private CycleDriver actDriver;
 
     private CycleDriver actDriver() {
         if (actDriver == null && nfcAdapter != null) {
             actDriver = new CycleDriver(new ReaderSlot.ActivitySlot(this, nfcAdapter), new CycleDriver.Hooks() {
-                // ⚠️ enableReaderMode SUPERSEDES foreground dispatch, and disableReaderMode does NOT
-                // restore it -- so without this the OFF window is the one moment nothing of ours holds
-                // tag dispatch, and Android's dispatcher fires an "open in Chrome?" prompt for any URI
-                // tag in the field. That prompt takes foreground, fires our onPause, and drops the arm
-                // mid-take. Re-arm dispatch every OFF phase.
+                // enableReaderMode overrides foreground dispatch and disableReaderMode doesn't restore it, so
+                // re-arm dispatch every OFF phase (see enableForegroundDispatch).
                 @Override public void onReaderModeDropped(String why) {
                     enableForegroundDispatch(why);
                 }
@@ -664,13 +537,12 @@ public class MainActivity extends Activity {
         return actDriver;
     }
 
-    /** Start / Stop: NameDrop now lives in NameDropService, which keeps it on in the background. */
+    /** Start / Stop. NameDrop runs in NameDropService, which keeps it on in the background. */
     private void toggleNameDrop() {
         if (NameDropService.isWanted(this) || NameDropControl.isEngaged()) {
             NameDropService.stop(this);
         } else {
-            // Clear the Activity's own reader mode first (also its NfcActivityManager state, which
-            // would otherwise disable the service's reader mode on our next onPause).
+            // Clear the Activity's own reader mode first, or our next onPause would disable the service's.
             if (actDriver != null) actDriver.stop(true);
             NameDropService.start(this);
         }
@@ -702,13 +574,9 @@ public class MainActivity extends Activity {
                 Probe.line("disableForegroundDispatch FAILED: " + e);
             }
         }
-        // Drop reader mode explicitly. The platform would drop it for us, but an
-        // explicit call leaves a line in the log at the moment it happened, which
-        // is what tells a later reader whether an on-air gap was our emission
-        // stopping or the phone simply not being coupled.
+        // Drop reader mode explicitly so the log shows when emission stopped.
         if (NameDropControl.isRootEmitting() || NameDropService.drivesCycle()) {
-            // Leave reader mode alone: it is the root Engine's (one global slot), and the point of
-            // the root emitter is that emission does NOT stop when we leave the foreground.
+            // Leave reader mode alone: the background owner keeps emitting while we're not in the foreground.
             Probe.line("EMIT onPause - " + (NameDropService.drivesCycle() ? "the NameDrop service"
                     : "root Engine") + " keeps emitting in the background");
         } else if (nfcAdapter != null && EcpEmitter.getArm() != EcpEmitter.Arm.OFF) {
@@ -730,24 +598,14 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Hold the arm against anything that flips it out from under us.
-     *
-     * Two things do. autoTransact, by design, drops the device out of observe
-     * mode when a matching frame arrives - which is the very thing arm B is
-     * measuring, so the revert is a result and gets logged rather than hidden.
-     * And Wallet's contention can take the mode with the routing.
-     *
-     * Rate-limited to 5 s so a stuck arm is a readable trickle rather than a
-     * flood that buries POLL lines, and suppressed for 2 s after any APDU so a
-     * re-assert can never mute the card in the middle of a live transaction.
+     * Re-assert the observe-mode arm if something flips it (auto-transact, Wallet). Rate-limited to
+     * 5 s, and suppressed for 2 s after any APDU so it can't mute the card mid-transaction.
      */
     private void holdObserveArm() {
         if (nfcAdapter == null) {
             return;
         }
-        // While an emit arm is running, observe mode is irrelevant and this query is
-        // the single loudest thing in the log: it drags three libnfc_nci lines a second
-        // behind it, which is what evicted a whole take's APDUs from the ring buffer.
+        // While an emit arm runs, observe mode is irrelevant and this query floods the log.
         if (EcpEmitter.getArm() != EcpEmitter.Arm.OFF) {
             return;
         }
@@ -770,7 +628,7 @@ public class MainActivity extends Activity {
 
     private long lastObserveAssert = 0;
 
-    /** Which arm the button is asking for, and what to expect if it holds. */
+    /** Which arm the button asks for, and what to expect if it holds. */
     private String observeLabel() {
         return Probe.isObserveWanted()
                 ? "OBSERVE MODE: ON  (arm B - card should go MUTE)"
@@ -779,9 +637,7 @@ public class MainActivity extends Activity {
 
     private void refresh() {
         holdObserveArm();
-        // The broadcast receiver has no Activity, so a `--es mode emit_u` only
-        // records the request. This is where it becomes a real call - within 1 s
-        // of the broadcast, which is well inside any take window.
+        // The broadcast receiver only records the request; this makes the call within 1 s.
         if (NameDropService.drivesCycle()) {
             if (actDriver != null && actDriver.isRunning()) applyEmitter("handed to the service");
         } else if (nfcAdapter != null && actDriver().stale()) {
@@ -790,16 +646,11 @@ public class MainActivity extends Activity {
         observeButton.setText(observeLabel());
 
         long now = Probe.elapsedMs();
-        // Probe.clear() resets the elapsed clock to zero, and take.sh clears in
-        // its preamble - so every take started by comparing a fresh `now` against
-        // a stale lastHeartbeat and the gate stayed shut for as long as the app
-        // had been up. Measured 2026-08-05: a 7.5-hour-old process ran a whole
-        // 90 s bump take without emitting a single heartbeat, which is precisely
-        // the "no APDUs vs app died" ambiguity the heartbeat exists to remove.
+        // Probe.clear() resets the clock, which would keep the heartbeat shut for a long-running process.
         if (now < lastHeartbeat) {
             lastHeartbeat = 0;
         }
-        // A periodic line so that "no APDUs" is distinguishable from "app died".
+        // A periodic line, so "no APDUs" can be told apart from "app died".
         if (now - lastHeartbeat >= 10_000) {
             lastHeartbeat = now;
             Probe.line("HEARTBEAT mode=" + Probe.getMode()

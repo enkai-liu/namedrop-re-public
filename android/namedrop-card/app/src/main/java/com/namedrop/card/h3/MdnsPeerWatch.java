@@ -11,14 +11,11 @@ import java.util.Locale;
 import java.util.function.Consumer;
 
 /**
- * Find a peer's `<uuid>._asquic._udp.local` on an interface by listening to mDNS (2026-11-29).
+ * Find a peer's `<uuid>._asquic._udp.local` on an interface by listening to mDNS.
  *
- * After a SNAP handshake where we were the READER, the iPhone announces its per-bump listener on
- * our mosey0 link unprompted, about once a second (run 6: 84 SRVs in 2 min, the first ~0.1 s after
- * the resume), with the SRV port of its sharingd listener and an AAAA equal to the packet's source.
- * So we take the SRV port from the record and the address from the packet source (scoped to the
- * interface). Resolving by query is unnecessary for that, and a query from us would only add
- * traffic. `parse` is pure so tools/MdnsPeerWatchCheck.java can run it on a captured packet.
+ * After a handshake where we were the reader, the iPhone announces its listener on mosey0 about
+ * once a second, unprompted. We take the port from the SRV record and the address from the packet
+ * source, so no query is needed. `parse` is pure so tools/MdnsPeerWatchCheck.java can test it.
  */
 public final class MdnsPeerWatch {
 

@@ -4,36 +4,24 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * com.apple.boop.SNAP as the READER: what the Pixel does when its own poll catches an iPhone
- * that has taken the card role (2026-11-29).
- *
- * Why. After an exchange the iPhone's rapportd queues its card (HCE) session first. When our
- * frame arrives it starts that session, waiting for a reader to run SNAP at it, and our
- * always-polling reader catches it there. Until now we probed and dropped it, and the iPhone
- * looped in "Hold closer to share" for ~25 s (evidence take pixel-post-exchange-silence-20261129,
- * run 4). A caught iPhone answers the boop SELECT exactly like our own card. So we play the
- * part a real iPhone reader plays (the project notes, wire appendix):
+ * com.apple.boop.SNAP as the reader: what the Pixel does when its own poll catches an iPhone that
+ * has taken the card role (it does after an exchange). We play a real iPhone reader's part:
  *
  * <pre>
  * ACTIVATION 1
  *   Rdr 00A404000E <boop AID> 00            Tag A503CE0101 9000
  *   Rdr 00CA0103 EE <our ServerInfo 238> 00  Tag <its ServerInfo> 9000
  *   Rdr 00CA0103 55 <capabilities 85> 00     Tag {1:719, 2:session} 6A88   (redirect)
- * ACTIVATION 2 (a fresh one: we close, our next cycle re-arm drops the link, the poll re-finds it)
+ * ACTIVATION 2 (we drop the link and the next poll finds it again)
  *   Rdr 00A404000E <boop AID> 00            Tag A503CE0101 9000
  *   Rdr 00CA0104 Lc {0:"1.1", 4:session} 00  Tag <capabilities> 9000
  * </pre>
  *
- * Our ServerInfo push is SnapBlobs.SERVERINFO (the same identity as our card: SNAP key 1 is the
- * key our _asquic cert carries, key 2 our listener UUID) with key 0 set to the current
- * CFAbsoluteTime, little-endian uint32 seconds since 2001 (checked against two iPhone pushes).
+ * Our ServerInfo is SnapBlobs.SERVERINFO (the same identity as our card) with key 0 set to the
+ * current CFAbsoluteTime, as little-endian uint32 seconds since 2001.
  *
- * Open, and what this exists to answer: after a READER-side handshake, which side opens QUIC?
- * We keep announcing and listening as before. The iPhone's listener UUID and SNAP key 1 are
- * logged, so a client can be built if the iPhone waits for us instead.
- *
- * Like SnapApplet this imports nothing from android.*, so tools/SnapReaderCheck.java can run it
- * on the desktop against SnapApplet (scripts/test-snap-reader.sh).
+ * No android.* imports, so tools/SnapReaderCheck.java can run it against SnapApplet on the desktop
+ * (scripts/test-snap-reader.sh).
  */
 public final class SnapReader {
 
@@ -48,10 +36,8 @@ public final class SnapReader {
             0x00};
     private static final byte[] SELECT_RESP = {(byte) 0xA5, 0x03, (byte) 0xCE, 0x01, 0x01};
     /**
-     * How long a redirect stays resumable. The iPhone (card) keeps emulation up ~1.0 s after its 6A88
-     * (rapportd: "delay=0.70s, adjustedDelay=1.00s", then "Assertion timer expired" -> the resume gets
-     * 6900). A real iPhone reader is back in 0.92-0.97 s. 1.5 s covers a slow re-find without
-     * pretending a late one can work.
+     * How long a redirect stays resumable. The iPhone keeps card emulation up ~1 s after its 6A88; a
+     * real iPhone reader is back in 0.92-0.97 s.
      */
     static final long RESUME_WINDOW_MS = 1500;
     private static final long CF_EPOCH_UNIX_S = 978307200L;
@@ -62,12 +48,8 @@ public final class SnapReader {
     static final byte[] LABEL_SHARESHEET = cborText("com.apple.airdrop.sharesheet"); // 30 B -> 248 B ServerInfo
 
     /**
-     * Offer the share-sheet flow (we SEND files) instead of NameDrop (2026-11-29). On iOS the sender is
-     * the side with the share sheet up, and its label `com.apple.airdrop.sharesheet` is what told our
-     * card it was about to RECEIVE (pixel-airdrop-file-receive-20261129: the iPhone, as reader, pushed
-     * the 248 B ServerInfo, then connected to us and sent /Ask + /Upload). Set by OutgoingFiles while a
-     * file is queued. Whether an iPhone with no share sheet up accepts this from a reader is the open
-     * question this exists to answer.
+     * Offer the share-sheet flow (we send files) instead of NameDrop: the `com.apple.airdrop.sharesheet`
+     * label tells the other side it will receive. Set by OutgoingFiles while a file is queued.
      */
     public static volatile boolean offerFiles = false;
 

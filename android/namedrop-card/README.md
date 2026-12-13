@@ -103,75 +103,57 @@ a bump; read `nfcd`, `rapportd` and `sharingd` from the archive with `log show -
 
 ## How it works
 
-**The bump (NFC).** iOS decides whether a device is a NameDrop peer from the ECP frame it hears in
-the reader's polling loop. `EcpEmitter` puts Apple's NameDrop and AirDrop ECP frames into reader
-mode's polling-loop annotation (`READER_TECH_A_POLLING_LOOP_ANNOTATION`), alternating 3:1. iOS
-acts on the **first** frame it hears when it enters a field, and ignores the Pixel's default
-polling frame, so whenever the hook is live the app never lets the default frame on the air.
-`NameDropHceService` + `SnapApplet` answer the `com.apple.boop.SNAP` handshake as the card
-(SELECT, mirror the reader's ServerInfo, redirect `6A88`, resume), and refuse NFC Forum tag reads
-with `6A82` so iOS doesn't settle for a tag.
+**The bump (NFC).** iOS decides whether a device is a NameDrop peer from the ECP frame it hears
+first in the reader's polling loop. `EcpEmitter` puts Apple's NameDrop and AirDrop ECP frames
+into reader mode's polling-loop annotation (`READER_TECH_A_POLLING_LOOP_ANNOTATION`), 3:1, and
+keeps the Pixel's default polling frame off the air. `NameDropHceService` + `SnapApplet` answer
+the `com.apple.boop.SNAP` handshake as the card, and refuse NFC Forum tag reads with `6A82` so iOS
+doesn't settle for a tag.
 
-**Both roles.** After an exchange an iPhone often switches to being the *card*. Our poll then
-catches it, and `SnapReader` runs the same handshake as the *reader*. The iPhone's redirect names a
-delay (~0.7 s) and keeps card emulation up only ~1.0 s, so the app drops the link at once with
-`NfcAdapter.ignore()` and re-finds the phone inside that window. In that role the iPhone is the
-QUIC **server**: it announces its own `_asquic` listener on the link, and `MdnsPeerWatch` +
-`NameDropSender` connect to it as the client (`/Hello`, `/Ask`, `/Exchange`), presenting our SNAP
-key-1 certificate, which the iPhone requires before it answers.
+**Both roles.** After an exchange an iPhone often switches to being the card. Our poll then
+catches it, and `SnapReader` runs the handshake as the reader. The iPhone keeps card emulation up
+only ~1 s after its redirect, so the app drops the link at once (`NfcAdapter.ignore()`) and finds
+the phone again for the resume. In this role the iPhone is the QUIC server: `MdnsPeerWatch` +
+`NameDropSender` find its `_asquic` listener and connect as the client, presenting our SNAP key-1
+certificate.
 
-**The link (AWDL, root).** Google already ships AWDL on the Pixel for Quick Share's AirDrop
-interop: the `mosey` stack exposes the link as `mosey0`. Ordinary apps can't reach it. The app's
-root engine (`root/Engine`, started through Magisk `su` with the APK as its classpath):
-- calls `IMoseyService.start()` with the arguments Google's app uses, so `mosey0` comes up with
-  Quick Share closed, for as long as the engine holds the Binder token;
-- adds an IPv6 rule pointing `mosey0` at its routing table (a link raised this way has no Android
-  `Network`, so without the rule every reply fails `ENETUNREACH` and the iPhone shows "Error
-  Sharing");
-- announces `<listenerUUID>._asquic._udp` on `mosey0` from port 5353, which `mosey_daemon` turns into
-  an AWDL service response, and serves it with `h3/NameDropReceiver` (QUIC + HTTP/3).
+**The link (AWDL, root).** Google ships AWDL on the Pixel for Quick Share's AirDrop interop, as the
+`mosey` stack's `mosey0` interface. The root engine (`root/Engine`, started through Magisk `su`):
+- calls `IMoseyService.start()` as Google's app does, so `mosey0` stays up while the engine holds
+  the Binder token;
+- adds an IPv6 routing rule for `mosey0` (without it every reply fails with `ENETUNREACH` and the
+  iPhone shows "Error Sharing");
+- announces `<listenerUUID>._asquic._udp` on `mosey0` and serves it with `h3/NameDropReceiver`
+  (QUIC + HTTP/3).
 
-**A fresh listener UUID per bump.** The listener UUID goes over NFC as SNAP key 2 and is the mDNS
-instance the iPhone resolves. With a fixed one, an iPhone that had just exchanged with us answered
-from its mDNS cache before its AWDL path was back, failed with "no route", and sat on "Waiting…".
-iOS itself uses a new one per bump, so this app does too (`SnapIdentity`): a new UUID each
-handshake, announced only from then on, with a TTL-0 goodbye for the previous one. The TLS key
-(SNAP key 1) stays the same.
+The listener UUID (SNAP key 2) is new for every handshake (`SnapIdentity`), as on iOS, so an iPhone
+never resolves a stale cached one. The TLS key (SNAP key 1) stays the same.
 
-**The NFC hook (root).** Android can't ask for "poll with an annotation AND stay a card": the
-framework disables listening in reader mode. The LSPosed module (`xposed/NfcCoexistModule.java` +
-`cpp/nd_nfc_hook.cpp`), loaded into `com.google.android.nfc`, rewrites that one discovery
-configuration so the Pixel emits and stays a card, and turns the app's listen-only gap into polling
-off. It also refuses observe mode while NameDrop is on (Google Wallet would otherwise mute the card
-in the background). It acts only while the engine runs (`debug.namedrop.hook=1`); otherwise every
-call passes straight through to the stock code.
+**The NFC hook (root).** Android disables card emulation while in reader mode. The LSPosed module
+(`xposed/NfcCoexistModule.java` + `cpp/nd_nfc_hook.cpp`), loaded into `com.google.android.nfc`,
+rewrites that one discovery configuration so the Pixel emits and stays a card, turns the app's
+listen-only gap into "polling off", and blocks Google Wallet from putting the chip in observe mode.
+It acts only while the engine runs (`debug.namedrop.hook=1`).
 
 **Always on (`NameDropService`).** A foreground service owns the engine and the emit cycle
-(`CycleDriver`). Reader mode normally belongs to a resumed Activity, but NfcService accepts it from
-the background from a caller holding `WRITE_SECURE_SETTINGS`, so `ReaderSlot` calls
-`INfcAdapter.setReaderMode` on the binder directly, with its own token and tag callback. Reader mode
-is cleared whenever the screen is off or locked: left set, it would turn off card emulation, Wallet
-included. The NFC Forum tag AIDs live in a separate service (`NdefTagService`) that is off by
-default, so a tag read in the background never opens an app chooser. The engine re-raises `mosey0`
-if the system drops it, and the announcer follows the new interface.
+(`CycleDriver`). Holding `WRITE_SECURE_SETTINGS` lets `ReaderSlot` set reader mode from the
+background through the `INfcAdapter` binder. Reader mode is cleared whenever the screen is off or
+locked, since leaving it set would turn off card emulation, Wallet included. The NFC Forum tag AIDs
+live in a separate service (`NdefTagService`), off by default, so a background tag read never opens
+an app chooser.
 
-**The animation over other apps (`BumpOverlay`).** The home screen's glow and contact poster, in an
-overlay window that exists only while a bump animates. An app can't read another app's pixels, so
-the glow starts live over the screen (light, dim, and the compositor's blur-behind), and a
-screenshot taken by the root engine fades in ~0.3 s later, under the blur, for the ripple at the
-pop. The state machine (`ui/IosBump`) is shared with the in-app home screen.
+**The animation over other apps (`BumpOverlay`).** The home screen's glow and contact poster in an
+overlay window that exists only during a bump. The glow starts live over the screen, and a
+screenshot taken by the root engine fades in shortly after. The state machine (`ui/IosBump`) is
+shared with the home screen.
 
-**The QUIC/HTTP-3 stack on Android.** Kwik 0.12.1 + Agent15 4.0 + Flupke 0.9.4, with:
+**QUIC/HTTP-3 on Android.** Kwik 0.12.1 + Agent15 4.0 + Flupke 0.9.4, with:
 - the EC key and cert loaded through a PKCS12 `KeyStore` (Agent15's PEM path is RSA-only);
-- `AndroidKeyExchangeFactory`: X25519 via Conscrypt's `XDH` (Agent15's needs JDK-only APIs);
-- `flupke-patch`: accept requests with no `:authority` (iOS sends none);
-- `kwik-patch`: advertise `max_udp_payload_size` 1350 (`mosey0`'s MTU drops larger iPhone
-  packets) and accept an iPhone's Initial in a datagram under 1200 B;
-- close only once the `/Exchange` reply is acknowledged (`h3/AckWatch`);
-- a minimal HTTP/3 client for the sender role (`NameDropSender`), since Android has no
-  `java.net.http`;
-- small stand-ins for JDK classes Kwik and Flupke reference (`java.lang.management`,
-  `javax.management`, `java.net.http.HttpHeaders`).
+- `AndroidKeyExchangeFactory`: X25519 via Conscrypt's `XDH`;
+- [`flupke-patch`](flupke-patch/README.md) and [`kwik-patch`](kwik-patch/README.md) for what iOS sends and what `mosey0` carries;
+- closing only once the `/Exchange` reply is acknowledged (`h3/AckWatch`);
+- a minimal HTTP/3 client for the sender role (`NameDropSender`), since Android has no `java.net.http`;
+- small stand-ins for JDK classes Kwik and Flupke reference.
 
 ## Tests (desktop, no phone)
 

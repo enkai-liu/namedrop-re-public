@@ -8,28 +8,19 @@ import android.os.Parcel;
 import java.util.Random;
 
 /**
- * The ECP emit cycle, driven from the root Engine instead of the app's Activity (always-on step 1,
- * the project notes).
+ * The ECP emit cycle, driven from the root Engine instead of the app's Activity.
  *
- * Why root: NfcService.setReaderMode lets a caller in the background through only if
- * `NfcInjector.isPrivileged(uid)` (uid 0, 1000 or 1027), WRITE_SECURE_SETTINGS, or systemui. A
- * privileged caller is never registered for the background callback, so its reader mode is not
- * reset when our app leaves the foreground. Everything else is what EcpEmitter's CYCLE arm does:
- * flags NFC_A | POLLING_DISABLE | SKIP_NDEF_CHECK | NO_PLATFORM_SOUNDS, one annotation (the vendor
- * slot suppresses it), a fresh `c0ff`-sentinel NameDrop payload per burst, N NameDrop bursts per
- * AirDrop burst, reader mode cleared between bursts.
+ * NfcService.setReaderMode only lets a background caller through if it's privileged (uid 0, 1000 or
+ * 1027), holds WRITE_SECURE_SETTINGS, or is systemui, and a privileged caller's reader mode isn't
+ * reset when the app leaves the foreground. Otherwise this does what EcpEmitter's CYCLE arm does.
  *
- * The call is a raw INfcAdapter transaction, the way MoseyLink drives IMoseyService: the AIDL
- * classes are hidden, but their parcel layout and transaction code are readable at runtime.
- * Checked against NFC APEX 372038780 (dexdump):
+ * The call is a raw INfcAdapter transaction (the AIDL classes are hidden), checked against NFC APEX
+ * 372038780:
  *   setReaderMode(IBinder token, IAppCallback cb, int flags, Bundle extras, String pkg)
+ * For uid 0 the package name is "root".
  *
- * The package name must pass AppOpsManager.checkPackage(callingUid, pkg). For uid 0 that is "root".
- *
- * Re-arm rule (project notes): never re-arm between a 6A88 and its resume, nor during a live ISO-DEP
- * session. The card runs in the app process, so the app tells us with `hold <ms>` on stdin;
- * {@link #holdFor} is what that calls. A hold also covers a screen-gate clear: that is a
- * reconfiguration too, but a hold is at most 2 s, and the screen going off ends the bump anyway.
+ * Never re-arm between a 6A88 and its resume, or during a live ISO-DEP session. The card runs in
+ * the app process, so the app sends `hold <ms>` on stdin, which calls {@link #holdFor}.
  */
 public final class RootEmitter {
     static final String DESC = "android.nfc.INfcAdapter";
@@ -54,9 +45,8 @@ public final class RootEmitter {
     private final Log log;
     private final IBinder token = new Binder();
     /**
-     * Stands in for IAppCallback. A tag discovered under our reader mode is delivered here
-     * (onTagDiscovered is oneway); we ignore it. A real Binder rather than null, so the service never
-     * has a null callback to dereference.
+     * Stands in for IAppCallback; discovered tags are ignored. A real Binder, so the service never
+     * gets a null callback.
      */
     private final Binder callback = new Binder() {
         @Override
@@ -128,11 +118,9 @@ public final class RootEmitter {
         return System.currentTimeMillis() < holdUntil;
     }
 
-    // ---- screen gate (the project notes) ---------------------------------------------
-    // NfcService applies reader mode only at screen state 8 (on + unlocked). Below 8, a reader mode
-    // that is still SET makes the tech mask 0 and host routing false: discovery is off, so the Pixel
-    // is no card at all and Wallet cannot pay. So: emit only while interactive and not keyguard-locked,
-    // and clear reader mode the moment that stops being true.
+    // ---- screen gate ----
+    // NfcService applies reader mode only when the screen is on and unlocked; otherwise a reader mode
+    // left set turns discovery off (no card, no Wallet). So emit only then, and clear it at once otherwise.
     private Object power, window;
     private java.lang.reflect.Method isInteractive, isKeyguardLocked;
     private boolean gateBroken = false;

@@ -1,37 +1,27 @@
 #!/usr/bin/env python3
-"""Build the com.apple.boop.SNAP ServerInfo blobs our card answers with (gap #2).
+"""Build the com.apple.boop.SNAP ServerInfo blobs our card answers with.
 
-Why a host-side generator: the PM3's AT91SAM7S512 (ARM7TDMI, no crypto accelerator)
-cannot generate a P-256 keypair and an Ed25519 signature inside the 38.66 ms FWT the
-ATS negotiates. So every expensive byte is minted HERE, baked into a C header, and the
-firmware's answer to the boop GET DATA becomes a memcpy.
+Generated on the host because the PM3's AT91SAM7S512 can't do P-256 and Ed25519 within the
+38.66 ms FWT; the firmware's answer becomes a memcpy. The format is decoded from real
+iPhone<->iPhone bumps.
 
-The wire format is not guessed -- it is decoded byte-for-byte out of two real
-iPhone<->iPhone bumps sniffed with a Proxmark3.
+ServerInfo (238 B, sent by both sides; the reader pushes first, the card mirrors):
+{ 0: "1.1",
+  1: "com.apple.boop.SNAP",
+  2: [ {0: "Bonjour", 1: 0} ],
+  3: { 0: bytes(4)  CFAbsoluteTime, little-endian (the card echoes the reader's)
+       1: bytes(91) DER SubjectPublicKeyInfo, EC P-256
+       2: bytes(16) v4 UUID = the bonjourListenerUUID
+       3: bytes(6)  rotating token
+       4: bytes(64) Ed25519 signature (unverifiable at NFC time, so self-signed is fine)
+       5: 1 } }
 
-    ServerInfo (238 B, sent by BOTH sides -- reader pushes first, card mirrors):
-      { 0: "1.1",
-        1: "com.apple.boop.SNAP",
-        2: [ {0: "Bonjour", 1: 0} ],
-        3: { 0: bytes(4)  CFAbsoluteTime, little-endian  -- IDENTICAL on both sides;
-                          the card ECHOES the reader's, so the firmware patches it at runtime
-             1: bytes(91) DER SubjectPublicKeyInfo, EC P-256   -- per-side ephemeral
-             2: bytes(16) RFC 4122 v4 UUID = the bonjourListenerUUID (unknown #3)
-             3: bytes(6)  rotating token
-             4: bytes(64) Ed25519 signature under a key that never crosses the air
-             5: 1 } }
+Capabilities (85 B, the reader's 2nd GET DATA; the card returns it verbatim on resume):
+{ 0: "1.1", 1: "com.apple.boop.SNAP", 2: [],
+  3: { 5: 2, "RPKnownIdentityKey": 0, "RPSupportsApplicationLabelKey": 1 } }
 
-    Capabilities (85 B, the reader's 2nd GET DATA; the card returns it verbatim on resume):
-      { 0: "1.1", 1: "com.apple.boop.SNAP", 2: [],
-        3: { 5: 2, "RPKnownIdentityKey": 0, "RPSupportsApplicationLabelKey": 1 } }
-
-    Redirect (9 B + SW 6A88, the card's answer to the capabilities push):
-      { 1: <n>, 2: <session id> }   -- the reader echoes the session id back in 00 CA 01 04
-
-Field 4 is deliberately self-signed: evidence take snap-field4-signature-20260813 proves
-neither peer can verify the other's field 4 at NFC time (the verification key never crosses
-the air), and evidence take sharing-framework-inventory-20260813 finds no unforgeable
-receiver gate in Everyone mode. Well-formed is all that is required.
+Redirect (9 B + SW 6A88, the card's answer to the capabilities push):
+{ 1: <n>, 2: <session id> }   (the reader echoes the session id in 00 CA 01 04)
 """
 from __future__ import annotations
 
@@ -81,13 +71,8 @@ def cbor_enc(o) -> bytes:
 
 
 def load_identity(path: str):
-    """Rebuild the blobs from an EXISTING identity instead of minting a new one.
-
-    The card's SNAP key 2 and the receiver's mDNS SRV hostname must be the SAME UUID -- that
-    pairing is the whole bump->AirDrop bind (evidence take sharingd-airdrop-bind-20260814).
-    Minting a fresh UUID on every run silently breaks it: the header gets a new UUID, the
-    running receiver keeps advertising the old one, and the card then promises a host nobody
-    advertises. Reusing by default makes the two ends impossible to desync by accident.
+    """Rebuild the blobs from an existing identity instead of minting a new one. The card's SNAP key 2
+    and the receiver's mDNS name must be the same UUID, so reusing by default keeps them in sync.
     """
     with open(path) as fh:
         p = json.load(fh)
@@ -114,10 +99,8 @@ def mint_identity():
     listener_uuid = uuid.uuid4()
     token6 = os.urandom(6)
 
-    # Field 4's signed message is unknown -- 64k verifications over the on-air corpus found
-    # no match (snap-field4-signature-20260813), and no peer can verify it at NFC time. Sign
-    # a stable, timestamp-independent transcript so the value is reproducible from the saved
-    # key: the firmware patches key 0 at runtime, so key 0 must not be under the signature.
+    # What field 4 signs is unknown, and no peer can verify it at NFC time. Sign a transcript without
+    # the timestamp, since the firmware patches key 0 at runtime.
     msg = spki + listener_uuid.bytes + token6
     sig = ed.sign(msg)
     assert len(sig) == 64
@@ -248,13 +231,10 @@ def main() -> int:
         print("!! timestamp placeholder is not uniquely locatable", file=sys.stderr)
         return 2
 
-    # ---- split the blob so the firmware can echo the READER's protocol string ----
-    # A real bump carries a different service name per flow: `com.apple.boop.SNAP` for a
-    # NameDrop contact exchange, `com.apple.airdrop.sharesheet` for a share-sheet AirDrop.
-    # That string is the ONLY difference between the two payload shapes (it accounts for
-    # 248-238 and 95-85 exactly), so rather than pick one we emit head + tail and let the
-    # firmware splice the reader's own text item in between -- correct for any flow, and
-    # for a service name we have never seen.
+    # ---- split the blob so the firmware can echo the reader's service name ----
+    # `com.apple.boop.SNAP` (NameDrop) or `com.apple.airdrop.sharesheet` (share sheet) is the only
+    # difference between the two payload shapes, so we emit head + tail and the firmware splices the
+    # reader's own text item in between.
     head = cbor_enc({})[:0] + b"\xa4\x00" + cbor_enc("1.1") + b"\x01"
     if si[:len(head)] != head:
         print("!! ServerInfo does not start with the expected map(4)/key0/'1.1'/key1 head", file=sys.stderr)

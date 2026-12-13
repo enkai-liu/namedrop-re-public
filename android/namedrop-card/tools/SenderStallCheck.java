@@ -16,18 +16,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * Desktop check for the sender's confirm-or-reconnect (2026-12-06), no hardware.
+ * Desktop check for the sender's confirm-or-reconnect, no hardware.
  *
- * The failure it replays (evidence take pixel-sender-handshake-stall-20261206): our Initial reached the
- * iPhone and its reply reached us, then nothing more of ours got through mosey0. Kwik's connect()
- * returned anyway, /Hello waited 15 s, and the iPhone stayed on "Waiting…".
- *
- * A UDP relay between NameDropSender and NameDropReceiver forwards the FIRST connection's first
- * datagram (its Initial) and drops every later one from that connection, in both arms. Checks:
- *  - the sender gives that connection up and completes /Hello /Ask /Exchange on a fresh one;
- *  - after it gives up, it sends a CONNECTION_CLOSE in a Handshake packet (long header, type 2), which is
- *    the only close an unconfirmed server can read. The CONTROL arm turns that close off and must show
- *    no Handshake packet after the give-up, so the check can tell the two apart.
+ * A UDP relay between NameDropSender and NameDropReceiver forwards the first connection's Initial
+ * and drops everything after it. Checks that the sender gives that connection up and completes
+ * /Hello /Ask /Exchange on a new one, and that it sends a CONNECTION_CLOSE in a Handshake packet
+ * when it gives up. The control arm turns that close off and must show no such packet.
  * Driven by scripts/test-sender.sh.
  */
 public final class SenderStallCheck {

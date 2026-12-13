@@ -15,35 +15,30 @@ import android.view.View;
 import android.widget.FrameLayout;
 
 /**
- * The NameDrop overlay: a distorted still of the screen with the contact card on top.
+ * The NameDrop overlay: a distorted still of the screen with the contact card on top. Works in an
+ * Activity or an overlay window; draws nothing and takes no touches until {@link #onBumpStarted}.
  *
- * Host-agnostic on purpose. Put it full-size in an Activity or in an overlay window;
- * it draws nothing and intercepts no touches until {@link #onBumpStarted}.
- *
- * Everything on screen is a pure function of "seconds since the bump / the pop / the dismiss"
- * ({@link #frame}), so tuning the look means editing the numbers in that one method.
+ * Everything on screen is a function of time since the bump / pop / dismiss ({@link #frame}), so
+ * tuning the look means editing the numbers there.
  */
 public final class NameDropView extends FrameLayout implements NameDropUi {
     private static final String TAG = "NameDropUi";
 
     // ---- timing, in seconds. Measured from the reference recordings. ----
     /**
-     * Charge: blur and the top glow build while a warm glow climbs from the bottom edge. The pop
-     * fires when that glow reaches the top, never earlier, even if the handshake is already done.
-     * Slowed from 1.30 s to read closer to the recording on the Pixel (2026-11-25).
+     * Charge: blur and the top glow build while a warm glow climbs from the bottom edge. The pop fires
+     * when that glow reaches the top, never earlier.
      */
     public static final float CHARGE_S = 1.80f;
-    /** Kept for API compatibility: the pop now always waits for the full charge (the rise). */
+    /** Kept for API compatibility: the pop always waits for the full charge. */
     public static final float MIN_CHARGE_S = CHARGE_S;
 
     /** The charge this view actually runs; {@link #CHARGE_S} unless {@link #setChargeSeconds} changed it. */
     private float chargeS = CHARGE_S;
 
     /**
-     * Override the charge length. The 1.8 s default matches the reference recording, where the charge
-     * starts as the phones approach. A host that only learns of the bump at the NFC SELECT starts late,
-     * and a real handshake then finishes about 1.0 s later; a full 1.8 s charge would pop about a
-     * second after the iPhone does (namedrop-card, 2026-11-28). Clamped to 0.4–3 s.
+     * Override the charge length (clamped to 0.4-3 s). A host that only learns of the bump at the NFC
+     * SELECT starts late, so a full 1.8 s charge would pop well after the iPhone does.
      */
     public void setChargeSeconds(float s) {
         chargeS = Math.max(0.4f, Math.min(3f, s));
@@ -54,9 +49,8 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
     public static final float CARD_GROW_S = 0.48f;
     public static final float DISMISS_S = 0.35f;
     /**
-     * A bump that never became NameDrop (the iPhone read us as a tag, or walked away): as on the
-     * iPhone, the glow rises partway and then sinks back. It holds at least this long from the bump
-     * before sinking, so a ~70 ms tag read is still visible...
+     * A bump that never became NameDrop (a tag read, or the phone moved away): the glow rises partway
+     * and sinks back, as on the iPhone. It holds at least this long so a short tag read is visible...
      */
     public static final float FIZZLE_MIN_S = 0.50f;
     /** ...and sinks back over this long. */
@@ -72,8 +66,8 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
     private boolean handshake;
     private long tBump = -1, tPop = -1, tDismiss = -1, tSwap = -1;
     /**
-     * The bump so far is only a tag read: the glow holds (breathing) at TENTATIVE_P instead of building to
-     * the pop, until onBumpContinued (it is NameDrop) or onBumpFizzled (it is not).
+     * The bump so far is only a tag read: the glow holds (breathing) at TENTATIVE_P until
+     * onBumpContinued (it is NameDrop) or onBumpFizzled (it isn't).
      */
     private boolean tentative;
     /** onBumpFizzled() was called: sink back once FIZZLE_MIN_S has passed. */
@@ -145,19 +139,17 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
     }
 
     /**
-     * As {@link #onBumpStarted(Bitmap, ContactCard)}, with the charge clock started at
-     * {@code startedAtUptimeMs} (SystemClock.uptimeMillis()) instead of now. The host learns of a
-     * bump after the other phone has already begun to glow; back-dating opens the charge partway,
-     * in step with it. Clamped to at most half the charge in the past.
+     * As {@link #onBumpStarted(Bitmap, ContactCard)}, with the charge clock back-dated to
+     * {@code startedAtUptimeMs}, since the other phone started glowing before we heard of the bump.
+     * Clamped to at most half the charge.
      */
     public void onBumpStarted(Bitmap still, ContactCard mine, long startedAtUptimeMs) {
         onBumpStarted(still, mine, startedAtUptimeMs, false);
     }
 
     /**
-     * {@code tentative}: the host is not yet sure this is NameDrop (an iPhone read us as a tag, and
-     * may still send the boop in a later activation). The glow rises to {@link #TENTATIVE_P} and
-     * breathes there, so repeated tag reads read as one live glow, not a string of partial ones.
+     * {@code tentative}: not yet sure this is NameDrop. The glow rises to {@link #TENTATIVE_P} and
+     * breathes there, so repeated tag reads look like one glow.
      */
     public void onBumpStarted(Bitmap still, ContactCard mine, long startedAtUptimeMs, boolean tentative) {
         long now = SystemClock.uptimeMillis();
@@ -188,9 +180,9 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
      * then sink back and disappear (onDismissed follows). No-op once the pop has happened.
      */
     /**
-     * The window behind can be blurred by the system compositor (Android 12+ "blur behind"); the
-     * host that owns the window implements this. blur: 0 sharp .. 1 soft .. 2 heavy, for the live part
-     * only (0 once the still covers the screen). opaque: the still now covers everything.
+     * Lets the system compositor blur the window behind (Android 12+); the host that owns the window
+     * implements this. blur: 0 sharp .. 1 soft .. 2 heavy, for the live part only. opaque: the still
+     * now covers everything.
      */
     public interface BlurBehind {
         void set(float blur, boolean opaque);
@@ -202,7 +194,7 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
 
     /**
      * Start with {@code still == null} when no still is ready: the glow runs live over whatever is
-     * behind the view (translucent), and this fades the still in when it lands.
+     * behind the view, and this fades the still in when it arrives.
      */
     public void updateStill(Bitmap still) {
         backdrop.fadeInStill(still);
@@ -214,10 +206,7 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
         fizzle = true;
     }
 
-    /**
-     * The bump that was held (tag reads) or fizzling became NameDrop after all: carry on climbing
-     * from what is on screen now, aimed {@link #chargeS} ahead until the host says better.
-     */
+    /** A held (tag read) or fizzling bump became NameDrop after all: keep climbing from where it is. */
     @Override
     public void onBumpContinued() {
         if (!active || tPop >= 0) return;
@@ -236,9 +225,8 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
     }
 
     /**
-     * The host's best estimate of when the handshake will land (SystemClock.uptimeMillis()). The
-     * climb re-aims from where it stands now so it arrives just under the top at that moment,
-     * moving the whole time. namedrop-card calls this at the SNAP redirect, ~1 s before the resume.
+     * The host's estimate of when the handshake will land (uptimeMillis). The climb re-aims to arrive
+     * just under the top then. namedrop-card calls this at the SNAP redirect, ~1 s before the resume.
      */
     public void expectHandshakeAt(long atUptimeMs) {
         if (!active || tPop >= 0 || handshake || tentative || (fizzling && tDismiss >= 0)) return;
@@ -266,10 +254,8 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
 
     // ---- the climb: 0 at the bump, 1 at the top (the pop) ----
     /**
-     * Before the handshake the glow climbs in a straight line from an anchor (tA, pA) to AIM_P at
-     * the expected handshake time tAim, then creeps toward CREEP_P if the handshake is late. It never
-     * reaches the top on its own: a glow parked at the top until the handshake popped late
-     * (user, 2026-11-29), and so did one that slowed hard near the top (it looked stuck).
+     * Before the handshake the glow climbs in a line from (tA, pA) to AIM_P at tAim, then creeps toward
+     * CREEP_P if the handshake is late. It never reaches the top on its own: that looked stuck.
      */
     private static final float AIM_P = 0.90f, CREEP_P = 0.97f, CREEP_S = 0.8f;
     /** Where a tag-read glow holds, and how much it breathes there. */
@@ -394,10 +380,8 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
         float glow = 0.75f * easeOut(pr);
         float domeR = 0f, domeA = 0f, push = 0f, ringR = 0f, ringA = 0f;
 
-        // --- the rising glow: bottom edge -> top edge over the charge, then waits there for the
-        // handshake (breathing a little) and is swallowed by the pop ---
-        // Recording: a small warm smudge about a quarter of the way up, widening as it climbs,
-        // merging into the top glow just before the pop.
+        // --- the rising glow: bottom edge -> top over the charge, then waits for the handshake and is
+        // swallowed by the pop ---
         float rp = pr;
         float riseY = lerp(h * 0.76f, h * 0.02f, rp * (0.85f + 0.15f * rp));
         float riseW = lerp(w * 0.16f, w * 0.80f, easeOut(rp));
@@ -425,8 +409,7 @@ public final class NameDropView extends FrameLayout implements NameDropUi {
         float cardAlpha = 0f, cardScale = 1f, cardBlur = 0f;
         if (tp >= CARD_DELAY_S) {
             float u = clamp01((tp - CARD_DELAY_S) / CARD_GROW_S);
-            // Smooth start and a long settle: the old cubic ease-out leapt in its first frames,
-            // and the 0.1 s fade made the card appear to snap in.
+            // Smooth start and a long settle, so the card doesn't appear to snap in.
             float g = easeInOutOut(u);
             cardScale = lerp(0.30f, 1f, g);
             cardAlpha = ease(clamp01(u / 0.45f));

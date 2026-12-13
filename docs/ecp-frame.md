@@ -5,8 +5,7 @@ Source: [kormax/apple-enhanced-contactless-polling](https://github.com/kormax/ap
 ECP is Apple's extension to ISO 14443-A polling. A reader broadcasts an extra frame during
 polling, before any card is selected, telling nearby Apple devices what kind of field this is
 (Apple Pay, transit, AirDrop, NameDrop...). For NameDrop, it is what makes iOS treat our card
-as a peer and select the boop AID instead of reading it as an NFC tag (most likely; see
-[the README](../README.md#what-isnt-fully-tested)).
+as a peer and select the boop AID instead of reading it as an NFC tag.
 
 ## Frame layout
 
