@@ -62,7 +62,10 @@
 // Emit the NameDrop-type CH frame (TCI 010001) before the AirDrop one.
 #define ND_EMIT_NAMEDROP   1
 
-// 0 = echo the iPhone's own 6-byte NameDrop payload back; 1 = emit our own payload instead.
+// 0 = echo the iPhone's own 6-byte NameDrop payload back (what every completed bump used).
+// 1 = our own payload: FF FF + 4 bytes that change every burst. The iPhone compares the payloads as
+//     numbers and takes the reader role when ours is higher, which is the only role the PM3 serves.
+//     Untested on hardware.
 #define ND_PAYLOAD_OWN     0
 
 // Refuse the NDEF read (6A82) so a "tag" notification cannot override the AirDrop path.
@@ -168,6 +171,14 @@ static void emit_ecp_burst(const uint8_t *nd_payload6) {
     if (nd_payload6 != NULL) memcpy(ecp_namedrop_tx + 8, nd_payload6, 6);
 #else
     (void)nd_payload6;
+    // iOS ignores a repeated frame, so vary the low 4 bytes per burst.
+    uint32_t t = GetTickCount() * 2654435761u;
+    ecp_namedrop_tx[8] = 0xFF;
+    ecp_namedrop_tx[9] = 0xFF;
+    ecp_namedrop_tx[10] = (uint8_t)(t >> 24);
+    ecp_namedrop_tx[11] = (uint8_t)(t >> 16);
+    ecp_namedrop_tx[12] = (uint8_t)(t >> 8);
+    ecp_namedrop_tx[13] = (uint8_t)t;
 #endif
     AddCrc14A(ecp_namedrop_tx, 14);   // recompute over the (possibly new) payload
 #else

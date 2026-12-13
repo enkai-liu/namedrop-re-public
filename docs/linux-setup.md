@@ -64,7 +64,8 @@ adb shell am broadcast -p com.namedrop.card -a com.namedrop.card.SET_MODE \
     --es mode emit_cycle --ei on_ms 500 --ei off_ms 2000 --ei nd_per_ad 3 --ez answer_ndef false
 ```
 
-Keep the app in the foreground: unrooted, it is only a card while on screen.
+Keep the app in the foreground: unrooted, it is only a card while on screen. Without the root
+engine, the app's ECP payload tells the iPhone to be the reader, since the phone can only be the card.
 
 ### 3. Create the TLS certificate
 
@@ -77,6 +78,9 @@ that the certificate's public key is the one sent over NFC, so subject and issue
 empty, as on a real iPhone. The script fails if the key doesn't match the identity.
 
 ### 4. Start AWDL and the receivers
+
+Optional, no hardware needed: `.venv/bin/python scripts/test-receiver.py` checks the QUIC receiver
+on loopback.
 
 In three terminals:
 

@@ -13,18 +13,20 @@ import os
 import plistlib
 
 from aioquic.asyncio import QuicConnectionProtocol, serve
+from aioquic.asyncio.server import QuicServer
 from aioquic.h3.connection import H3_ALPN, H3Connection
 from aioquic.h3.events import DataReceived, HeadersReceived
 from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.events import ConnectionTerminated, HandshakeCompleted, ProtocolNegotiated
 
-# iOS's request omits :authority, which aioquic rejects with H3_MESSAGE_ERROR. Require only :method.
+# iOS's request omits :authority, which aioquic rejects with H3_MESSAGE_ERROR. Require only :method,
+# and leave :scheme out of the check: with `:scheme https`, aioquic also insists on an :authority.
 import aioquic.h3.connection as _h3c
 
 
 def _lenient_validate_request_headers(headers, stream=None):
     _h3c.validate_headers(
-        headers,
+        [(k, v) for k, v in headers if k != b":scheme"],
         allowed_pseudo_headers=frozenset(
             (b":method", b":scheme", b":authority", b":path", b":protocol")
         ),
@@ -35,11 +37,28 @@ def _lenient_validate_request_headers(headers, stream=None):
 
 _h3c.validate_request_headers = _lenient_validate_request_headers
 
+
+# An iPhone can send the first half of its ClientHello in a ~1042-byte datagram. RFC 9000 has
+# servers drop Initial packets in datagrams under 1200 bytes, so that iPhone would never connect.
+# Pad such datagrams with zero bytes, which aioquic skips after the last packet.
+_INITIAL_MIN = 1200
+_datagram_received = QuicServer.datagram_received
+
+
+def _pad_short_initial(self, data, addr):
+    if 0 < len(data) < _INITIAL_MIN and data[0] & 0xF0 == 0xC0:   # QUIC v1 long header, Initial
+        data = bytes(data) + bytes(_INITIAL_MIN - len(data))
+    _datagram_received(self, data, addr)
+
+
+QuicServer.datagram_received = _pad_short_initial
+
 log = logging.getLogger("asquic")
 
-# Seconds to wait after the /Exchange 200 before sending CONNECTION_CLOSE, so the response is
-# on the wire and acked first.
-EXCHANGE_CLOSE_DELAY = 1.0
+# After the /Exchange 200, close once the iPhone has acked it (closing earlier drops a lost reply
+# for good), but no later than this many seconds.
+EXCHANGE_CLOSE_CAP = 5.0
+ACK_POLL = 0.02
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -51,12 +70,15 @@ RECEIVED_DIR = os.path.join(REPO, "received")
 # proves the exchange completed. Point --vcard at your own .vcf to send a different card.
 OUR_VCARD = None
 OUR_FULL_NAME = "namedrop-re"
-OUR_EMAIL = "namedrop-re@example.invalid"
+OUR_EMAIL = ""
+OUR_PHONE = ""
+# The Handle key for a phone number. Unverified: no iPhone has been seen sending a phone Handle.
+PHONE_HANDLE_KEY = "phone"
 
 
 def _load_our_card(path):
-    """Read the vCard we send, and pull FullName/EMAIL out of it for the response fields."""
-    global OUR_VCARD, OUR_FULL_NAME, OUR_EMAIL
+    """Read the vCard we send, and pull FullName/EMAIL/TEL out of it for the response fields."""
+    global OUR_VCARD, OUR_FULL_NAME, OUR_EMAIL, OUR_PHONE
     with open(path, "rb") as fh:
         OUR_VCARD = fh.read().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
     for raw in OUR_VCARD.decode("utf-8", "replace").split("\r\n"):
@@ -64,8 +86,20 @@ def _load_our_card(path):
         name = prop.split(";", 1)[0].upper()
         if name == "FN" and value:
             OUR_FULL_NAME = value
-        elif name == "EMAIL" and value:
+        elif name == "EMAIL" and value and not OUR_EMAIL:
             OUR_EMAIL = value
+        elif name == "TEL" and value and not OUR_PHONE:
+            OUR_PHONE = value
+
+
+def _our_handle():
+    """The Handle /Exchange carries: our email, else our phone number. Without one the iPhone shows
+    success but drops our card."""
+    if OUR_EMAIL:
+        return {"email": {"_0": OUR_EMAIL}}
+    if OUR_PHONE:
+        return {PHONE_HANDLE_KEY: {"_0": OUR_PHONE}}
+    return None
 
 
 def _our_listener_uuid():
@@ -163,14 +197,24 @@ class AirDropH3(QuicConnectionProtocol):
         self._http.send_data(stream_id, payload, end_stream=True)
         self.transmit()
 
-        # A completed /Exchange ends the session, so close the connection (after a short delay so the 200
-        # is sent and acked). Left open, iOS considers the session ongoing and won't start another.
+        # A completed /Exchange ends the session, so close the connection once the 200 is acked. Left
+        # open, iOS considers the session ongoing and won't start another.
         if path.rstrip("/").lower().endswith("exchange"):
-            asyncio.get_running_loop().call_later(EXCHANGE_CLOSE_DELAY, self._close_session)
+            loop = asyncio.get_running_loop()
+            self._close_when_acked(stream_id, loop.time(), loop.time() + EXCHANGE_CLOSE_CAP)
 
-    def _close_session(self):
+    def _close_when_acked(self, stream_id, start, deadline):
+        loop = asyncio.get_running_loop()
+        stream = self._quic._streams.get(stream_id)
+        acked = stream is None or stream.sender.is_finished
+        if not acked and loop.time() < deadline:
+            loop.call_later(ACK_POLL, self._close_when_acked, stream_id, start, deadline)
+            return
+        self._close_session("acked" if acked else "not acked, gave up", loop.time() - start)
+
+    def _close_session(self, why, waited):
         """Clean CONNECTION_CLOSE so iOS retires the boop session and the next bump can start one."""
-        log.info("  *** closing the QUIC connection after /Exchange (clean session teardown) ***")
+        log.info("  *** closing the QUIC connection after /Exchange (reply %s after %.2f s) ***", why, waited)
         self._quic.close(error_code=0)
         self.transmit()
 
@@ -212,9 +256,11 @@ class AirDropH3(QuicConnectionProtocol):
             resp = {
                 "TransferID": req.get("TransferID", {"id": ""}),
                 "FullName": OUR_FULL_NAME,
-                "Handle": {"email": {"_0": OUR_EMAIL}},
                 "VCardData": OUR_VCARD,
             }
+            handle = _our_handle()
+            if handle is not None:
+                resp["Handle"] = handle
             log.info("  *** /Exchange -- answering 200 with our own card to complete the exchange ***")
             return 200, _plist(resp), b"application/octet-stream"
         if p.endswith("ask"):
@@ -241,6 +287,8 @@ async def main():
 
     os.makedirs(RECEIVED_DIR, exist_ok=True)
     _load_our_card(args.vcard)
+    if _our_handle() is None:
+        log.warning("our card has no email or phone number: the iPhone will drop it")
 
     config = QuicConfiguration(is_client=False, alpn_protocols=H3_ALPN)
     config.load_cert_chain(args.cert, args.key)

@@ -162,8 +162,9 @@ public final class EcpEmitter {
      *
      *   `c0ff` NameDrop (default; either role happens)
      *   `00ff` a file is queued to send: the iPhone waits as a card for our reader
+     *   `ffff` no root engine (the Linux setup): we can only be the card, so the iPhone must read
      *
-     * Set by OutgoingFiles.apply.
+     * Set by OutgoingFiles.apply; `ffff` is chosen in nextNamedropHex.
      */
     private static volatile String payloadPrefix = PAYLOAD_SENTINEL_PREFIX;
 
@@ -174,9 +175,12 @@ public final class EcpEmitter {
                 ? " (sending: the iPhone should wait as a card, our reader runs SNAP)" : " (NameDrop default)"));
     }
 
+    private static final String CARD_ONLY_PREFIX = "ffff";
+
     /** A fresh NameDrop frame: header + role prefix + 4 random bytes. */
     private static String nextNamedropHex() {
-        StringBuilder sb = new StringBuilder(NAMEDROP_HEADER).append(payloadPrefix);
+        String prefix = NameDropControl.isEngaged() ? payloadPrefix : CARD_ONLY_PREFIX;
+        StringBuilder sb = new StringBuilder(NAMEDROP_HEADER).append(prefix);
         for (int i = 0; i < 4; i++) {
             sb.append(String.format("%02x", RNG.nextInt(256)));
         }
@@ -336,6 +340,12 @@ public final class EcpEmitter {
             return;
         }
         Probe.line(id.toString());
+        if (!NameDropControl.isEngaged()) {
+            // No root engine (the Linux setup): nothing could connect to the iPhone after a reader-side
+            // handshake, so leave it; it retries as the reader.
+            Probe.line("READER skipped: no engine to connect to the iPhone");
+            return;
+        }
         NameDropHceService.holdForReader(1500);
         long t0 = System.nanoTime();
         SnapReader.Result res = null;

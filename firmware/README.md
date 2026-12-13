@@ -42,6 +42,10 @@ make clean && make -j
 The patch registers `HF_NAMEDROP` in `armsrc/Standalone/Makefile.hal` and `Makefile.inc`.
 Only one standalone mode fits on the device at a time.
 
+If the iPhone ever ends up waiting for the PM3 to read it ("Hold closer to share"), try
+`ND_PAYLOAD_OWN 1` at the top of `hf_namedrop.c`: instead of echoing the iPhone's ECP payload, the PM3
+sends a higher one, which makes the iPhone take the reader role. Untested on hardware.
+
 ## 3. Run it
 
 ```bash
