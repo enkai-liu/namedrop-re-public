@@ -6,7 +6,7 @@ bump can send or receive files (NFC-initiated AirDrop). Once started, NameDrop s
 iPhone: bump from the home screen or any app, and the animation plays over whatever is on screen.
 Everything runs on the phone: NFC, Google's built-in AWDL stack, and the QUIC/HTTP-3 exchange.
 
-https://github.com/user-attachments/assets/ab086765-8abb-4cba-a328-eab7627ba9f4
+https://github.com/user-attachments/assets/78dfcf3d-2d3b-4f00-8e49-7c878f5ed271
 
 > [!WARNING]
 > This needs a rooted phone. Use one you can afford to lose.
